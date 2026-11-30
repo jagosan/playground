@@ -7,7 +7,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
-    "test": "cd games/mandalorian && npm test && npm run smoke && npx tsx scripts/smoke-mandalorian-m2-phase1.ts",
+    "test": "cd games/mandalorian && npm test && npm run smoke && npx tsx scripts/smoke-mandalorian-m2-phase1.ts && npx tsx scripts/smoke-mandalorian-m2-phase2.ts",
     "preview": "vite preview",
     "lunar:server": "cd games/lunar-frontier && npm run server",
     "lunar:client": "cd games/lunar-frontier && npm run client",
