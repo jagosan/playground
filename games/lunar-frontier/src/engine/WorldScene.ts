@@ -150,6 +150,13 @@ import {
   TrackingSolarArray,
   type SolarFarmAssembly,
 } from '../base/TrackingSolarArray.ts';
+// Spec 39 Phase 2: water refining & electrolysis engine + PLSS refill gantry.
+import {
+  WaterPurifier,
+  WATER_PURIFIER_GANTRY_ANCHOR,
+  type PlssRefillTarget,
+  type WaterPurifierFlow,
+} from '../base/WaterPurifier.ts';
 
 // ---------------------------------------------------------------------------
 // Options & tuning
@@ -934,6 +941,20 @@ export class WorldScene {
   /** Spec 39 Phase 1: procedural tracking-array farm (null before build). */
   private solarFarm: SolarFarmAssembly | null = null;
 
+  /**
+   * Spec 39 Phase 2: colony water-purifier & electrolysis engine (null before
+   * {@link buildWaterPurifier} / after dispose).
+   */
+  private waterPurifier: WaterPurifier | null = null;
+
+  /** Spec 39 Phase 2: procedural water/oxygen PLSS gantry assembly. */
+  private waterPurifierGantry: {
+    root: TransformNode;
+    meshes: Mesh[];
+    materials: PBRMaterial[];
+    worldPosition: { x: number; y: number; z: number };
+  } | null = null;
+
   constructor(options: WorldSceneOptions = {}) {
     this.options = {
       ...options,
@@ -1047,6 +1068,11 @@ export class WorldScene {
       const dtMs = this.engine?.getDeltaTime() ?? 16.7;
       this.updatePowerGrid(dtMs / 1000);
     }
+    // Spec 39 Phase 2: water distillation + electrolysis tick.
+    if (this.waterPurifier !== null) {
+      const dtMs = this.engine?.getDeltaTime() ?? 16.7;
+      this.updateWaterPurifier(dtMs / 1000);
+    }
     // Spec 23 §2.1.4: re-evaluate the Hapke opposition surge against the
     // current camera view before every frame is submitted.
     this.updateOppositionSurge();
@@ -1086,6 +1112,10 @@ export class WorldScene {
     // Spec 39 Phase 1: power-bus tick + sun-tracking servo slew.
     if (this.solarFarm !== null) {
       this.updatePowerGrid(dtMs / 1000);
+    }
+    // Spec 39 Phase 2: water distillation + electrolysis tick.
+    if (this.waterPurifier !== null) {
+      this.updateWaterPurifier(dtMs / 1000);
     }
     if (this.xcorpCitadel === null) return null;
     return this.xcorpCitadel.update(dtMs / 1000, playerWorldPos);
@@ -1329,6 +1359,31 @@ export class WorldScene {
       this.solarFarm = null;
     }
     this.powerGrid = null;
+
+    // Spec 39 Phase 2: tear down the water-purifier gantry meshes & materials.
+    if (this.waterPurifierGantry !== null) {
+      for (const m of this.waterPurifierGantry.meshes) {
+        try {
+          m.dispose();
+        } catch {
+          /* already gone */
+        }
+      }
+      for (const mat of this.waterPurifierGantry.materials) {
+        try {
+          mat.dispose();
+        } catch {
+          /* already gone */
+        }
+      }
+      try {
+        this.waterPurifierGantry.root.dispose(false, true);
+      } catch {
+        /* already gone */
+      }
+      this.waterPurifierGantry = null;
+    }
+    this.waterPurifier = null;
 
     // Spec 37 Phase 5: tear down the outpost maintenance bay — floodlights
     // explicitly (lights live outside the node tree), assembly + its
@@ -1872,6 +1927,169 @@ export class WorldScene {
     if (this.sun === null) return null;
     const d = this.sun.direction;
     return babylonToWorld(new Vector3(-d.x, -d.y, -d.z));
+  }
+
+  // -- Spec 39 Phase 2: water refining & electrolysis gantry ----------------------
+
+  /**
+   * Commission the Touchdown Alpha Water Refining & Electrolysis Gantry
+   * (Spec 39 §2.2 & §3 Phase 2): seats the procedural intake hopper,
+   * distillation coils, 1,000 L potable water reservoir tank, and PLSS
+   * oxygen refill manifold on the sampled terrain at
+   * {@link WATER_PURIFIER_GANTRY_ANCHOR} (never buried). Idempotent.
+   */
+  buildWaterPurifier(options: {
+    purifier?: WaterPurifier;
+    anchor?: { x: number; y: number; z?: number };
+  } = {}): {
+    root: TransformNode;
+    meshes: Mesh[];
+    materials: PBRMaterial[];
+    worldPosition: { x: number; y: number; z: number };
+    purifier: WaterPurifier;
+  } {
+    const scene = this.requireScene();
+    const anchorX = options.anchor?.x ?? WATER_PURIFIER_GANTRY_ANCHOR.x;
+    const anchorY = options.anchor?.y ?? WATER_PURIFIER_GANTRY_ANCHOR.y;
+    const groundZ = this.getGroundHeightAt(anchorX, anchorY);
+    const seatZ =
+      options.anchor?.z !== undefined && Number.isFinite(options.anchor.z)
+        ? Math.max(options.anchor.z, groundZ)
+        : groundZ;
+    const worldPosition = { x: anchorX, y: anchorY, z: seatZ };
+
+    const purifier =
+      options.purifier ??
+      this.waterPurifier ??
+      new WaterPurifier({ gantryAnchor: worldPosition });
+    purifier.setGantryAnchor(worldPosition);
+    this.waterPurifier = purifier;
+
+    if (this.waterPurifierGantry !== null) {
+      return { ...this.waterPurifierGantry, purifier };
+    }
+
+    const root = new TransformNode('water-purifier-gantry-root', scene);
+    if (this.terrainRoot !== null) root.parent = this.terrainRoot;
+    root.position.copyFrom(worldToBabylon(worldPosition));
+
+    const steelMat = new PBRMaterial('water-purifier-steel-mat', scene);
+    steelMat.albedoColor = new Color3(0.72, 0.76, 0.8);
+    steelMat.metallic = 0.78;
+    steelMat.roughness = 0.34;
+    steelMat.environmentIntensity = 0.1;
+
+    const copperCoilMat = new PBRMaterial('water-purifier-coil-mat', scene);
+    copperCoilMat.albedoColor = new Color3(0.84, 0.52, 0.28);
+    copperCoilMat.metallic = 0.88;
+    copperCoilMat.roughness = 0.26;
+    copperCoilMat.environmentIntensity = 0.1;
+
+    const tankCyanMat = new PBRMaterial('water-purifier-tank-mat', scene);
+    tankCyanMat.albedoColor = new Color3(0.2, 0.65, 0.88);
+    tankCyanMat.emissiveColor = new Color3(0.04, 0.16, 0.24);
+    tankCyanMat.metallic = 0.25;
+    tankCyanMat.roughness = 0.22;
+    tankCyanMat.environmentIntensity = 0.1;
+
+    const materials: PBRMaterial[] = [steelMat, copperCoilMat, tankCyanMat];
+    const meshes: Mesh[] = [];
+
+    // 1. Foundation skid & raw ice / canister intake hopper.
+    const skid = MeshBuilder.CreateBox(
+      'water-purifier-skid',
+      { width: 4.4, height: 0.3, depth: 3.2 },
+      scene,
+    );
+    skid.position.set(0, 0.15, 0);
+    skid.material = steelMat;
+    skid.parent = root;
+    meshes.push(skid);
+
+    const hopper = MeshBuilder.CreateCylinder(
+      'water-purifier-intake-hopper',
+      { diameterTop: 1.8, diameterBottom: 0.9, height: 1.5, tessellation: 12 },
+      scene,
+    );
+    hopper.position.set(-1.2, 1.05, 0);
+    hopper.material = steelMat;
+    hopper.parent = root;
+    meshes.push(hopper);
+
+    // 2. Multi-stage thermal distillation coils.
+    for (let i = 0; i < 3; i += 1) {
+      const coil = MeshBuilder.CreateTorus(
+        `water-purifier-distillation-coil-${i}`,
+        { diameter: 0.95, thickness: 0.12, tessellation: 18 },
+        scene,
+      );
+      coil.position.set(0, 0.75 + i * 0.42, 0);
+      coil.material = copperCoilMat;
+      coil.parent = root;
+      meshes.push(coil);
+    }
+
+    // 3. 1,000 L potable water output reservoir tank.
+    const reservoir = MeshBuilder.CreateCylinder(
+      'water-purifier-reservoir-tank',
+      { diameter: 1.45, height: 2.6, tessellation: 16 },
+      scene,
+    );
+    reservoir.position.set(1.25, 1.6, -0.35);
+    reservoir.material = tankCyanMat;
+    reservoir.parent = root;
+    meshes.push(reservoir);
+
+    // 4. Electrolysis LOX/H2 splitter column & suit PLSS refill umbilicals.
+    const splitter = MeshBuilder.CreateCylinder(
+      'water-purifier-electrolysis-column',
+      { diameter: 0.65, height: 2.1, tessellation: 14 },
+      scene,
+    );
+    splitter.position.set(1.15, 1.35, 0.95);
+    splitter.material = steelMat;
+    splitter.parent = root;
+    meshes.push(splitter);
+
+    const plssGantryBeacon = MeshBuilder.CreateSphere(
+      'water-purifier-plss-beacon',
+      { diameter: 0.32, segments: 10 },
+      scene,
+    );
+    plssGantryBeacon.position.set(1.15, 2.55, 0.95);
+    plssGantryBeacon.material = tankCyanMat;
+    plssGantryBeacon.parent = root;
+    meshes.push(plssGantryBeacon);
+
+    this.registerShadowCasters(meshes.filter((m) => !m.name.includes('beacon')));
+
+    this.waterPurifierGantry = {
+      root,
+      meshes,
+      materials,
+      worldPosition,
+    };
+    return { ...this.waterPurifierGantry, purifier };
+  }
+
+  /** The live water-purifier state machine, or null before build / after dispose. */
+  getWaterPurifier(): WaterPurifier | null {
+    return this.disposed ? null : this.waterPurifier;
+  }
+
+  /**
+   * Tick the colony water purifier and electrolysis engine one frame
+   * (Spec 39 Phase 2). If the power grid is present and in blackout, active
+   * distillation and electrolysis pause automatically; if `suit` is standing
+   * near the water/oxygen gantry, its PLSS oxygen reserves refill instantly.
+   */
+  updateWaterPurifier(
+    dtSeconds: number,
+    suit?: PlssRefillTarget | null,
+  ): WaterPurifierFlow | null {
+    if (this.disposed || this.waterPurifier === null) return null;
+    const powered = this.powerGrid !== null ? !this.powerGrid.isBlackout() : true;
+    return this.waterPurifier.update(dtSeconds, { powered, suit });
   }
 
   // -- Spec 37 Phase 5: outpost maintenance bay ----------------------------------

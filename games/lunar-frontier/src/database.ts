@@ -18,6 +18,8 @@ import sqlite3 from 'sqlite3';
 // Spec 39 Phase 1: power-grid persistence contract (schema owned by the
 // BasePowerGrid module so client and server shards can never drift).
 import { PowerGridRepository, POWER_GRID_SCHEMA_SQL } from './base/BasePowerGrid';
+// Spec 39 Phase 2: water-purifier & electrolysis persistence contract.
+import { WaterPurifierRepository, WATER_PURIFIER_SCHEMA_SQL } from './base/WaterPurifier';
 
 // ---------------------------------------------------------------------------
 // Row / entity types
@@ -426,6 +428,10 @@ export class DatabaseManager {
       // level, installed tracking arrays and battery cells (idempotent).
       await this.exec(POWER_GRID_SCHEMA_SQL);
 
+      // Spec 39 Phase 2 — per-player water purifier & electrolysis shard:
+      // hopper ice/cryo-water, distillation reservoir, LOX/H2 reserves.
+      await this.exec(WATER_PURIFIER_SCHEMA_SQL);
+
       this.initialized = true;
     } catch (err) {
       // Never leak a half-open handle if setup fails.
@@ -461,6 +467,15 @@ export class DatabaseManager {
    */
   getPowerGridRepository(): PowerGridRepository {
     return new PowerGridRepository(this);
+  }
+
+  /**
+   * Spec 39 Phase 2: authoritative per-player water-purifier repository for the
+   * `base_water_purifier` shard (raw hopper ice/cryo-water, 0..1000 L potable
+   * reservoir, electrolysis LOX/H2 buffers, PLSS refill count).
+   */
+  getWaterPurifierRepository(): WaterPurifierRepository {
+    return new WaterPurifierRepository(this);
   }
 
   // -- generic low-level access ---------------------------------------------
