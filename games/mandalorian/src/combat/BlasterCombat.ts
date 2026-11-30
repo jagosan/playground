@@ -721,6 +721,37 @@ export function stepWhistlingBirdMissiles(
       colliders,
     );
 
+    // Swept-segment hit on the locked target (compare against wallHit.t so a target in front of a wall is hit first).
+    if (lock) {
+      const dist = segmentPointDistance(
+        m.x, m.y, m.z,
+        nx, ny, nz,
+        lock.x, lock.y, lock.z,
+      );
+      if (dist <= lock.hitRadius + 0.15) {
+        const segLen = Math.hypot(nx - m.x, ny - m.y, nz - m.z) || 1;
+        const enemyT = clamp(
+          Math.hypot(lock.x - m.x, lock.y - m.y, lock.z - m.z) / segLen,
+          0,
+          1,
+        );
+        if (!wallHit || enemyT <= wallHit.t) {
+          if (lock.health !== undefined) {
+            lock.health = Math.max(0, lock.health - WHISTLING_BIRD_DAMAGE);
+            if (lock.health <= 0) lock.alive = false;
+          }
+          impacts.push({
+            kind: 'enemy',
+            x: lock.x,
+            y: lock.y,
+            z: lock.z,
+            targetId: lock.id,
+          });
+          continue;
+        }
+      }
+    }
+
     if (wallHit && wallHit.t < 1) {
       const ix = m.x + (nx - m.x) * wallHit.t;
       const iy = m.y + (ny - m.y) * wallHit.t;
@@ -733,25 +764,6 @@ export function stepWhistlingBirdMissiles(
         structureId: wallHit.structureId,
       });
       continue;
-    }
-
-    // Direct hit on the locked target.
-    if (lock) {
-      const dist = Math.hypot(nx - lock.x, ny - lock.y, nz - lock.z);
-      if (dist <= lock.hitRadius + 0.15) {
-        if (lock.health !== undefined) {
-          lock.health = Math.max(0, lock.health - WHISTLING_BIRD_DAMAGE);
-          if (lock.health <= 0) lock.alive = false;
-        }
-        impacts.push({
-          kind: 'enemy',
-          x: nx,
-          y: ny,
-          z: nz,
-          targetId: lock.id,
-        });
-        continue;
-      }
     }
 
     survivors.push({ ...m, x: nx, y: ny, z: nz, vx, vy, vz });

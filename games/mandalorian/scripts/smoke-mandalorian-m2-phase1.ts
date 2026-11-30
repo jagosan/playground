@@ -282,9 +282,9 @@ section('C1. Whistling Birds Cooldown & Lock-On');
 section('C2. Whistling Birds Homing & Instant Takedown');
 {
   const state = createInitialMandoCombatState();
-  // Standard trooper (HP 60) at distance in open street — one bird must take it down.
+  // Standard trooper (HP 60) in the open street at y=10 (clear of Guild Hall AABB y∈[-4,4]).
   const trooper = makeTrooper('s1', 12, 10, 2, 60);
-  const missiles = launchWhistlingBirds(state, { x: 0, y: 12, z: 1 }, [trooper], 700);
+  const missiles = launchWhistlingBirds(state, { x: 0, y: 10, z: 1 }, [trooper], 700);
   check('Single target locked', missiles.length === 1);
 
   // Step the missile toward the trooper (homing).
