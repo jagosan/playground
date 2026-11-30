@@ -126,6 +126,8 @@ export type TradeErrorCode =
   | 'bad_trade'
   | 'bad_amount'
   | 'unknown_commodity'
+  /** Spec 39 Phase 4: unknown colony market outpost (ColonyCommodityMarket). */
+  | 'unknown_location'
   | 'unknown_player'
   | 'insufficient_credits'
   | 'insufficient_inventory'

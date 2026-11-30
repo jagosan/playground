@@ -715,4 +715,383 @@ export class MarketEngine {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Spec 39 §3 Phase 4: Colony Commodity Exchange — export surplus hauling
+// ---------------------------------------------------------------------------
+
+/**
+ * Colony export commodities packed onto the buggy flatbed at the home base:
+ * food rations from the Phase 3 hydroponic pantry, water canisters from the
+ * Phase 2 purifier reservoir, and oxygen cylinders from the electrolysis
+ * bottler. Mirrored BY VALUE in `entities/OpenBuggy.ts`
+ * (`ColonyFreightCommodity`) so the browser bundle never pulls this module's
+ * sqlite3-backed persistence layer through the freight path.
+ */
+export type ColonyCommodity = 'FOOD_RATION' | 'WATER_CANISTER' | 'OXYGEN_CYLINDER';
+
+/** Canonical settlement order for freight quote lines. */
+export const COLONY_COMMODITIES: readonly ColonyCommodity[] = [
+  'FOOD_RATION',
+  'WATER_CANISTER',
+  'OXYGEN_CYLINDER',
+];
+
+/**
+ * Base per-unit price P0 in credits (Spec 39 §3 Phase 4): water sells for
+ * 450 credits/canister, food for 350 credits/pack; oxygen cylinders sit at
+ * the 400-credit midpoint between the two consumable lines.
+ */
+export const COLONY_BASE_PRICES: Record<ColonyCommodity, number> = {
+  FOOD_RATION: 350,
+  WATER_CANISTER: 450,
+  OXYGEN_CYLINDER: 400,
+};
+
+/** Outposts that buy colony export freight (Spec 39 §3 Phase 4). */
+export type ColonyMarketLocation = 'FRONTIER_TRADING_POST' | 'MARE_MASS_ACCELERATOR';
+
+export const COLONY_MARKET_LOCATIONS: readonly ColonyMarketLocation[] = [
+  'FRONTIER_TRADING_POST',
+  'MARE_MASS_ACCELERATOR',
+];
+
+/**
+ * Local demand pressure D(loc, c) — the multiplier that makes the same crate
+ * worth different credits at different outposts. The trading post's general
+ * stores compete for the ration line and discount industrial gas; the remote
+ * mass-accelerator construction crews bid water and oxygen up and have little
+ * use for pre-packaged food.
+ */
+export const COLONY_LOCATION_DEMAND: Record<
+  ColonyMarketLocation,
+  Record<ColonyCommodity, number>
+> = {
+  FRONTIER_TRADING_POST: { FOOD_RATION: 1.1, WATER_CANISTER: 0.95, OXYGEN_CYLINDER: 0.9 },
+  MARE_MASS_ACCELERATOR: { FOOD_RATION: 0.85, WATER_CANISTER: 1.15, OXYGEN_CYLINDER: 1.2 },
+};
+
+/**
+ * Baseline local saturation B (units on hand) per commodity. Pools OPEN at
+ * saturation so a fresh server quotes exactly P0·D, and every crate the
+ * player floods in pushes the local price down along the demand curve.
+ */
+export const COLONY_BASELINE_SATURATION: Record<ColonyCommodity, number> = {
+  FOOD_RATION: 120,
+  WATER_CANISTER: 120,
+  OXYGEN_CYLINDER: 120,
+};
+
+/** Colony-line elasticity: 40 % price move per full saturation swing. */
+export const COLONY_PRICE_ELASTICITY = 0.4;
+/** Colony price band: [50 %, 200 %] of demand-adjusted base. */
+export const COLONY_PRICE_FLOOR_MULTIPLIER = 0.5;
+export const COLONY_PRICE_CEILING_MULTIPLIER = 2.0;
+
+/** Freight manifest: unit counts per commodity (absent key == 0 units). */
+export type ColonyFreightManifest = Partial<Record<ColonyCommodity, number>>;
+
+/** One priced line of a freight quote (6 dp unit price, 2 dp credits). */
+export interface ColonyFreightQuoteLine {
+  commodity: ColonyCommodity;
+  units: number;
+  unitPrice: number;
+  credits: number;
+}
+
+export interface ColonyFreightQuote {
+  location: ColonyMarketLocation;
+  /** Canonical {@link COLONY_COMMODITIES}-ordered, zero-unit lines dropped. */
+  lines: ColonyFreightQuoteLine[];
+  totalCredits: number;
+}
+
+/** Executed sale: quote + the manifest actually settled + new supplies. */
+export interface ColonyFreightSale extends ColonyFreightQuote {
+  manifest: ColonyFreightManifest;
+  supplyAfter: Record<string, number>;
+}
+
+export interface ColonyMarketSnapshot {
+  /** Live sell price per location per commodity. */
+  prices: Record<string, Record<string, number>>;
+  /** Live local supply (units) per location per commodity. */
+  supplies: Record<string, Record<string, number>>;
+  basePrices: Record<string, number>;
+  demand: Record<string, Record<string, number>>;
+  timestamp: number;
+}
+
+export interface ColonyCommodityMarketOptions {
+  basePrices?: Partial<Record<ColonyCommodity, number>>;
+  demand?: Partial<Record<ColonyMarketLocation, Partial<Record<ColonyCommodity, number>>>>;
+  baselineSaturation?: Partial<Record<ColonyCommodity, number>>;
+  elasticity?: number;
+  floorMultiplier?: number;
+  ceilingMultiplier?: number;
+  /** Clock injection for deterministic tests. */
+  now?: () => number;
+}
+
+/**
+ * Spec 39 §3 Phase 4: the colony export exchange. A pure, pure-procedural,
+ * NullEngine-safe supply/demand book over the three colony consumable lines —
+ * no SQLite, no DOM, no shared state with the Spec 13 station bonding curve.
+ *
+ * Local sell price at outpost `L` for commodity `c`:
+ *
+ *   P(L, c) = P0(c) · D(L, c) · clamp(1 + E·(B(c) − S(L, c)) / B(c), 0.5, 2.0)
+ *
+ * where `S(L, c)` is how many units that outpost has already absorbed. Every
+ * settled crate raises `S`, so a water glut at the accelerator eventually
+ * crashes the local canister price toward the 50 % floor while the trading
+ * post still pays — the arbitrage that drives the macro loop (revenue funds
+ * solar arrays, deeper core mining and apex buggy gear).
+ *
+ * Usage:
+ *   const colony = new ColonyCommodityMarket();
+ *   colony.sellFreight('FRONTIER_TRADING_POST', { WATER_CANISTER: 3, FOOD_RATION: 2 });
+ */
+export class ColonyCommodityMarket {
+  /** Keyed `location|commodity` → units absorbed by that outpost. */
+  private readonly supply = new Map<string, number>();
+
+  private readonly basePrice = new Map<ColonyCommodity, number>();
+  private readonly saturation = new Map<ColonyCommodity, number>();
+  private readonly demand = new Map<ColonyMarketLocation, Map<ColonyCommodity, number>>();
+  private readonly elasticity: number;
+  private readonly floorMult: number;
+  private readonly ceilingMult: number;
+  private readonly now: () => number;
+
+  constructor(options: ColonyCommodityMarketOptions = {}) {
+    for (const commodity of COLONY_COMMODITIES) {
+      const price = options.basePrices?.[commodity] ?? COLONY_BASE_PRICES[commodity];
+      if (!(price > 0) || !Number.isFinite(price)) {
+        throw new Error(`ColonyCommodityMarket: base price for ${commodity} must be > 0`);
+      }
+      this.basePrice.set(commodity, price);
+      const sat = options.baselineSaturation?.[commodity] ?? COLONY_BASELINE_SATURATION[commodity];
+      if (!(sat > 0) || !Number.isFinite(sat)) {
+        throw new Error(`ColonyCommodityMarket: baseline saturation for ${commodity} must be > 0`);
+      }
+      this.saturation.set(commodity, sat);
+    }
+    for (const location of COLONY_MARKET_LOCATIONS) {
+      const perCommodity = new Map<ColonyCommodity, number>();
+      for (const commodity of COLONY_COMMODITIES) {
+        const d = options.demand?.[location]?.[commodity] ?? COLONY_LOCATION_DEMAND[location][commodity];
+        if (!(d > 0) || !Number.isFinite(d)) {
+          throw new Error(`ColonyCommodityMarket: demand for ${location}/${commodity} must be > 0`);
+        }
+        perCommodity.set(commodity, d);
+      }
+      this.demand.set(location, perCommodity);
+    }
+    this.elasticity = options.elasticity ?? COLONY_PRICE_ELASTICITY;
+    this.floorMult = options.floorMultiplier ?? COLONY_PRICE_FLOOR_MULTIPLIER;
+    this.ceilingMult = options.ceilingMultiplier ?? COLONY_PRICE_CEILING_MULTIPLIER;
+    if (!(this.ceilingMult > this.floorMult)) {
+      throw new Error('ColonyCommodityMarket: ceiling multiplier must exceed floor multiplier');
+    }
+    this.now = options.now ?? (() => Date.now());
+  }
+
+  // -- resolution ------------------------------------------------------------
+
+  /** Case/alias-tolerant colony commodity resolution. */
+  static normalizeCommodity(value: unknown): ColonyCommodity | undefined {
+    if (typeof value !== 'string') return undefined;
+    const upper = value.trim().toUpperCase();
+    const aliases: Record<string, ColonyCommodity> = {
+      FOOD: 'FOOD_RATION',
+      FOOD_PACK: 'FOOD_RATION',
+      SYNTHETIC_FOOD_PACK: 'FOOD_RATION',
+      WATER: 'WATER_CANISTER',
+      WATER_FLASK: 'WATER_CANISTER',
+      WATER_CAN: 'WATER_CANISTER',
+      O2: 'OXYGEN_CYLINDER',
+      OXYGEN: 'OXYGEN_CYLINDER',
+      LOX_CYLINDER: 'OXYGEN_CYLINDER',
+    };
+    const candidate = aliases[upper] ?? upper;
+    return COLONY_COMMODITIES.includes(candidate as ColonyCommodity)
+      ? (candidate as ColonyCommodity)
+      : undefined;
+  }
+
+  /** Case/alias-tolerant outpost resolution. */
+  static normalizeLocation(value: unknown): ColonyMarketLocation | undefined {
+    if (typeof value !== 'string') return undefined;
+    const upper = value.trim().toUpperCase();
+    const aliases: Record<string, ColonyMarketLocation> = {
+      TRADING_POST: 'FRONTIER_TRADING_POST',
+      POST: 'FRONTIER_TRADING_POST',
+      MASS_ACCELERATOR: 'MARE_MASS_ACCELERATOR',
+      ACCELERATOR: 'MARE_MASS_ACCELERATOR',
+      MARE_ACCELERATOR: 'MARE_MASS_ACCELERATOR',
+    };
+    const candidate = aliases[upper] ?? upper;
+    return COLONY_MARKET_LOCATIONS.includes(candidate as ColonyMarketLocation)
+      ? (candidate as ColonyMarketLocation)
+      : undefined;
+  }
+
+  // -- supply book -----------------------------------------------------------
+
+  private key(location: ColonyMarketLocation, commodity: ColonyCommodity): string {
+    return `${location}|${commodity}`;
+  }
+
+  /** Units the outpost has absorbed (opens at baseline saturation B). */
+  supplyOf(location: ColonyMarketLocation, commodity: ColonyCommodity): number {
+    this.assertKnown(location, commodity);
+    return this.supply.get(this.key(location, commodity)) ?? (this.saturation.get(commodity) as number);
+  }
+
+  /** Flood the outpost with non-player supply (events, NPC caravans). */
+  depositLocalSupply(
+    location: ColonyMarketLocation,
+    commodity: ColonyCommodity,
+    units: number,
+  ): number {
+    this.assertKnown(location, commodity);
+    if (!(units > 0) || !Number.isFinite(units)) {
+      throw new TradeError('bad_amount', `deposit must be a finite number > 0 (got ${String(units)})`);
+    }
+    const next = this.supplyOf(location, commodity) + units;
+    this.supply.set(this.key(location, commodity), next);
+    return next;
+  }
+
+  // -- pricing ---------------------------------------------------------------
+
+  /** Base price P0 for a colony commodity. */
+  basePriceOf(commodity: ColonyCommodity): number {
+    const price = this.basePrice.get(commodity);
+    if (price === undefined) {
+      throw new TradeError('unknown_commodity', `not a colony commodity: "${String(commodity)}"`);
+    }
+    return price;
+  }
+
+  /** Demand multiplier D for an outpost/commodity pair. */
+  demandOf(location: ColonyMarketLocation, commodity: ColonyCommodity): number {
+    this.assertKnown(location, commodity);
+    return (this.demand.get(location) as Map<ColonyCommodity, number>).get(commodity) as number;
+  }
+
+  /**
+   * Live local sell price P(L, c) — the credit rate the outpost pays per unit
+   * at the MARGINAL crate (taker convention, one unit already absorbed by the
+   * incoming crate itself, mirroring the station curve's execution model).
+   */
+  priceFor(location: ColonyMarketLocation, commodity: ColonyCommodity): number {
+    this.assertKnown(location, commodity);
+    const supply = this.supplyOf(location, commodity) + 1;
+    const base = this.basePriceOf(commodity) * this.demandOf(location, commodity);
+    const b = this.saturation.get(commodity) as number;
+    const raw = 1 + this.elasticity * ((b - supply) / b);
+    return base * Math.min(this.ceilingMult, Math.max(this.floorMult, raw));
+  }
+
+  // -- quotes & settlement -----------------------------------------------------
+
+  /**
+   * Priced quote for a freight manifest at an outpost without settling it.
+   * Zero/invalid unit entries are dropped; a manifest with nothing sellable
+   * throws `bad_amount`. Lines come back in canonical commodity order.
+   */
+  quoteFreightSale(location: ColonyMarketLocation, manifest: ColonyFreightManifest): ColonyFreightQuote {
+    const resolved = this.resolveLocation(location);
+    if (manifest === null || typeof manifest !== 'object') {
+      throw new TradeError('bad_amount', 'freight manifest must be an object');
+    }
+    const lines: ColonyFreightQuoteLine[] = [];
+    let totalCredits = 0;
+    for (const commodity of COLONY_COMMODITIES) {
+      const raw = manifest[commodity];
+      const units = Number.isFinite(raw) ? Math.trunc(raw as number) : 0;
+      if (units <= 0) continue;
+      const unitPrice = roundPrice(this.priceFor(resolved, commodity));
+      const credits = round2(unitPrice * units);
+      lines.push({ commodity, units, unitPrice, credits });
+      totalCredits += credits;
+    }
+    if (lines.length === 0) {
+      throw new TradeError('bad_amount', 'freight manifest holds no sellable units');
+    }
+    return { location: resolved, lines, totalCredits: round2(totalCredits) };
+  }
+
+  /**
+   * Settle a buggy-flatbed freight manifest at an outpost: every crate is
+   * bought at the marginal local price, the outpost's supply book absorbs the
+   * units (so the NEXT crate is worth less), and the receipt reports the new
+   * supplies for HUD/HUD-toast consumption.
+   */
+  sellFreight(location: ColonyMarketLocation, manifest: ColonyFreightManifest): ColonyFreightSale {
+    const quote = this.quoteFreightSale(location, manifest);
+    const settled: ColonyFreightManifest = {};
+    for (const line of quote.lines) {
+      settled[line.commodity] = (settled[line.commodity] ?? 0) + line.units;
+    }
+    for (const [commodity, units] of Object.entries(settled) as [ColonyCommodity, number][]) {
+      this.depositLocalSupply(quote.location, commodity, units);
+    }
+    const supplyAfter: Record<string, number> = {};
+    for (const commodity of COLONY_COMMODITIES) {
+      supplyAfter[commodity] = this.supplyOf(quote.location, commodity);
+    }
+    return { ...quote, manifest: settled, supplyAfter };
+  }
+
+  // -- reporting ---------------------------------------------------------------
+
+  /** Broadcast-ready snapshot of both outposts' books. */
+  getSnapshot(): ColonyMarketSnapshot {
+    const prices: Record<string, Record<string, number>> = {};
+    const supplies: Record<string, Record<string, number>> = {};
+    const basePrices: Record<string, number> = {};
+    const demand: Record<string, Record<string, number>> = {};
+    for (const location of COLONY_MARKET_LOCATIONS) {
+      prices[location] = {};
+      supplies[location] = {};
+      demand[location] = {};
+      for (const commodity of COLONY_COMMODITIES) {
+        prices[location][commodity] = roundPrice(this.priceFor(location, commodity));
+        supplies[location][commodity] = this.supplyOf(location, commodity);
+        demand[location][commodity] = this.demandOf(location, commodity);
+      }
+    }
+    for (const commodity of COLONY_COMMODITIES) {
+      basePrices[commodity] = this.basePriceOf(commodity);
+    }
+    return { prices, supplies, basePrices, demand, timestamp: this.now() };
+  }
+
+  // -- internals ---------------------------------------------------------------
+
+  private resolveLocation(location: ColonyMarketLocation): ColonyMarketLocation {
+    const resolved = ColonyCommodityMarket.normalizeLocation(location) ?? location;
+    if (!COLONY_MARKET_LOCATIONS.includes(resolved)) {
+      throw new TradeError('unknown_location', `not a colony market outpost: "${String(location)}"`);
+    }
+    return resolved;
+  }
+
+  private assertKnown(
+    location: ColonyMarketLocation,
+    commodity: ColonyCommodity,
+  ): void {
+    const resolvedLoc = ColonyCommodityMarket.normalizeLocation(location);
+    if (resolvedLoc === undefined || !COLONY_MARKET_LOCATIONS.includes(resolvedLoc)) {
+      throw new TradeError('unknown_location', `not a colony market outpost: "${String(location)}"`);
+    }
+    const resolvedCommodity = ColonyCommodityMarket.normalizeCommodity(commodity);
+    if (resolvedCommodity === undefined || !COLONY_COMMODITIES.includes(resolvedCommodity)) {
+      throw new TradeError('unknown_commodity', `not a colony commodity: "${String(commodity)}"`);
+    }
+  }
+}
+
 export default MarketEngine;

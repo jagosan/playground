@@ -554,6 +554,15 @@ export class OpenBuggy {
   private hopper: BuggyCargoHopper | null = null;
   /** Per-cargo-type PBR materials for the bed stack (created on demand). */
   private hopperMaterials: Partial<Record<HeistMoonCargoType, PBRMaterial>> = {};
+  /**
+   * Spec 39 Phase 4: colony freight flatbed — export-surplus crate rack
+   * (lazily constructed; crate bookkeeping works sceneless, meshes appear
+   * once the rover is built). Crates ride the same physics cargo loader as
+   * the heist hopper, so M_total = M_chassis + Σ M_freight follows.
+   */
+  private freightBed: BuggyFreightBed | null = null;
+  /** Per-commodity PBR freight-crate materials (disposed with entity). */
+  private freightMaterials: Partial<Record<ColonyFreightCommodity, PBRMaterial>> = {};
 
   // -- Spec 37 Phase 2: modular upgrade attachments ---------------------------
   /** Installed tier per tree (drives which attachments are mounted). */
@@ -695,6 +704,8 @@ export class OpenBuggy {
     // Spec 36 Phase 3: canisters that latched before/without a scene get
     // their bed meshes now that the chassis hierarchy exists.
     this.hopper?.rebuildMeshes();
+    // Spec 39 Phase 4: catch freight crate visuals up the same way.
+    this.freightBed?.rebuildMeshes();
     return this;
   }
 
@@ -738,6 +749,14 @@ export class OpenBuggy {
       this.hopper = null;
     }
     this.hopperMaterials = {};
+
+    // Spec 39 Phase 4: drop the colony freight crates (crate meshes +
+    // bookkeeping) with the same ordering — they parent to the chassis body.
+    if (this.freightBed !== null) {
+      this.freightBed.dispose();
+      this.freightBed = null;
+    }
+    this.freightMaterials = {};
 
     // Spec 37 Phase 2: tear the upgrade attachments down with the entity —
     // root/physics are dropped below, attachments never survive a dispose.
@@ -1071,6 +1090,154 @@ export class OpenBuggy {
       this.hopper.setCapacity(this.stats.canisterCapacity);
     }
     return this.hopper;
+  }
+
+  // -- Spec 39 Phase 4: colony freight flatbed ---------------------------------
+
+  /**
+   * The colony freight flatbed: export-surplus crate rack served by the base
+   * loading dock (Spec 39 §3 Phase 4). Lazily constructed; null after
+   * `dispose()`. Crate mass rides the physics cargo loader exactly like the
+   * heist hopper, so inertia and suspension compression follow automatically.
+   */
+  getFreightBed(): BuggyFreightBed | null {
+    if (this.disposed) return null;
+    if (this.freightBed === null) {
+      this.freightBed = new BuggyFreightBed(this, {
+        applyMassDelta: (deltaKg) => {
+          // Route freight mass through the physics cargo loader (M_total
+          // = M_chassis + Σ M_freight).
+          this.physics.loadCargo(deltaKg);
+          this.last = this.physics.getState();
+        },
+        createCrateMesh: (commodity, stackIndex, offset) =>
+          this.buildFreightCrateMesh(commodity, stackIndex, offset),
+        disposeCrateMesh: (mesh) => OpenBuggy.disposeQuietly(mesh),
+      });
+      // Tier-2 Extended Freight Flatbed doubles the crate rack ceiling.
+      this.freightBed.setCapacity(buggyFreightCapacityFor(this.stats.canisterCapacity));
+    }
+    return this.freightBed;
+  }
+
+  /**
+   * `[F] Transfer Surplus Commodities to Buggy Bed` — auto-pack crates of
+   * food rations, water flasks and oxygen cylinders from one or more base
+   * storage silos into the free slots of the freight flatbed. Returns the
+   * packing result, or null after disposal.
+   */
+  transferFreightSurplus(
+    silos: ColonyStorageSiloLike | readonly ColonyStorageSiloLike[],
+  ): FreightTransferResult | null {
+    const bed = this.getFreightBed();
+    return bed === null ? null : bed.transferSurplus(silos);
+  }
+
+  /** Unit counts currently riding the freight flatbed, per commodity. */
+  getFreightManifest(): ColonyFreightManifest {
+    const bed = this.freightBed;
+    return bed === null ? {} : bed.getManifest();
+  }
+
+  /** Freight crate mass aboard (kg) — Σ M_freight. */
+  getFreightMassKg(): number {
+    return this.freightBed === null ? 0 : this.freightBed.totalMassKg();
+  }
+
+  /**
+   * Unload (discard) the freight bed and return the manifest that was aboard
+   * — the settlement handoff shape consumed by the colony commodity market.
+   */
+  unloadFreight(): ColonyFreightManifest {
+    const bed = this.freightBed;
+    return bed === null ? {} : bed.unloadAll();
+  }
+
+  /**
+   * The interaction prompt shown on the HUD while the `[F]` freight transfer
+   * is available: null when disposed or the bed is full, null when both a
+   * player position and a dock anchor are supplied but the player is outside
+   * the dock envelope, and null when silos are supplied with no surplus to
+   * pack. Otherwise the verbatim spec prompt.
+   */
+  getFreightPrompt(options: FreightPromptOptions = {}): string | null {
+    if (this.disposed) return null;
+    const bed = this.getFreightBed();
+    if (bed === null || bed.isFull()) return null;
+    if (
+      options.position !== undefined &&
+      options.dockAnchor !== undefined &&
+      !BuggyFreightBed.nearDock(options.position, options.dockAnchor, options.radiusM)
+    ) {
+      return null;
+    }
+    if (options.silos !== undefined) {
+      const list = Array.isArray(options.silos) ? options.silos : [options.silos];
+      let surplus = 0;
+      for (const silo of list) {
+        if (silo === null || typeof silo.getCommodityCount !== 'function') continue;
+        for (const commodity of COLONY_FREIGHT_TYPES) {
+          const n = silo.getCommodityCount(commodity);
+          if (Number.isFinite(n) && n > 0) surplus += n;
+        }
+      }
+      if (surplus <= 0) return null;
+    }
+    return FREIGHT_TRANSFER_PROMPT;
+  }
+
+  /**
+   * Procedural freight-crate mesh for one stowed unit. Returns null when the
+   * rover is not built (bookkeeping continues; `rebuildMeshes()` catches up).
+   */
+  private buildFreightCrateMesh(
+    commodity: ColonyFreightCommodity,
+    stackIndex: number,
+    offset: { x: number; y: number; z: number },
+  ): Mesh | null {
+    if (this.disposed || !this.built || this.scene === null || this.scene.isDisposed) return null;
+    const mesh = MeshBuilder.CreateBox(
+      `${this.prefix}-freight-${stackIndex}-${commodity.toLowerCase()}`,
+      { width: FREIGHT_CRATE_WIDTH_M, height: FREIGHT_CRATE_HEIGHT_M, depth: FREIGHT_CRATE_DEPTH_M },
+      this.scene,
+    );
+    mesh.material = this.freightMaterial(commodity);
+    mesh.parent = this.chassisBody;
+    mesh.position.set(offset.x, offset.y, offset.z);
+    mesh.isPickable = true;
+    mesh.receiveShadows = false;
+    return mesh;
+  }
+
+  /** Freight-commodity PBR crate palette, disposed with the entity. */
+  private freightMaterial(commodity: ColonyFreightCommodity): PBRMaterial {
+    const existing = this.freightMaterials[commodity];
+    if (existing !== undefined && this.materials.includes(existing)) return existing;
+    const scene = this.scene;
+    if (scene === null || scene.isDisposed) {
+      throw new Error('OpenBuggy.freightMaterial: no scene — call init() first');
+    }
+    const mat = new PBRMaterial(`${this.prefix}-freight-${commodity.toLowerCase()}-mat`, scene);
+    switch (commodity) {
+      case 'FOOD_RATION':
+        mat.albedoColor = new Color3(0.62, 0.68, 0.34); // olive ration carton
+        mat.emissiveColor = new Color3(0.05, 0.06, 0.02);
+        break;
+      case 'WATER_CANISTER':
+        mat.albedoColor = new Color3(0.4, 0.75, 0.9); // pressurized water flask blue
+        mat.emissiveColor = new Color3(0.03, 0.1, 0.16);
+        break;
+      case 'OXYGEN_CYLINDER':
+        mat.albedoColor = new Color3(0.86, 0.88, 0.92); // frosted oxygen white
+        mat.emissiveColor = new Color3(0.08, 0.09, 0.11);
+        break;
+    }
+    mat.metallic = 0.35;
+    mat.roughness = 0.5;
+    mat.environmentIntensity = 0.1;
+    this.materials.push(mat);
+    this.freightMaterials[commodity] = mat;
+    return mat;
   }
 
   /** Convenience: hard-latch a moon-cargo canister into the hopper bed
@@ -3258,6 +3425,498 @@ interface HopperTrackedItem extends BuggyCargoItem {
   /** Seconds since release (inbound); frozen at latch. */
   ageS: number;
   /** Procedural bed mesh while latched (null when sceneless). */
+  mesh: Mesh | null;
+}
+
+/**
+ * Spec 39 §3 Phase 4: colony export commodity carried on the buggy freight
+ * flatbed. Mirrors `ColonyCommodity` in `economy/MarketEngine.ts` BY VALUE —
+ * the freight path keeps zero runtime imports from the market module so the
+ * browser bundle never pulls its sqlite3-backed persistence layer (same
+ * isolation convention as `FencedVolatileCargoType`).
+ */
+export type ColonyFreightCommodity = 'FOOD_RATION' | 'WATER_CANISTER' | 'OXYGEN_CYLINDER';
+
+/** Canonical packing order for the `[F]` auto-packer (ration → water → O₂). */
+export const COLONY_FREIGHT_TYPES: readonly ColonyFreightCommodity[] = [
+  'FOOD_RATION',
+  'WATER_CANISTER',
+  'OXYGEN_CYLINDER',
+];
+
+/** Physical spec of one colony freight container. */
+export interface ColonyFreightSpec {
+  /** Human-readable container label for HUD prompts. */
+  label: string;
+  /** Full container unit mass (kg) — rides the physics cargo loader. */
+  unitMassKg: number;
+}
+
+/**
+ * Container masses: the water flask is the 10 L / 10 kg pressurized canister
+ * (Spec 39 §3 Phase 2 reservoir draw), the oxygen cylinder matches the
+ * 8 kg LOX cylinder envelope, and a ration pack packs light at 2 kg.
+ */
+export const COLONY_FREIGHT_SPEC: Readonly<Record<ColonyFreightCommodity, ColonyFreightSpec>> = {
+  FOOD_RATION: { label: 'Food Ration Pack', unitMassKg: 2.0 },
+  WATER_CANISTER: { label: 'Water Flask', unitMassKg: 10.0 },
+  OXYGEN_CYLINDER: { label: 'Oxygen Cylinder', unitMassKg: 8.0 },
+};
+
+/** Crate-rack ceiling, stock build (units). */
+export const BUGGY_FREIGHT_CAPACITY = 6;
+/** Crate-rack ceiling with the Spec 37 Tier-2 Extended Freight Flatbed. */
+export const BUGGY_FREIGHT_EXTENDED_CAPACITY = 10;
+
+/**
+ * Crate-rack ceiling for a buggy build: a Tier-2 hopper (canister capacity
+ * 12, Spec 37 §2.1) doubles the freight rack from 6 to 10 units.
+ */
+export function buggyFreightCapacityFor(canisterCapacity: number): number {
+  return Number.isFinite(canisterCapacity) && canisterCapacity >= HOPPER_EXTENDED_CAPACITY
+    ? BUGGY_FREIGHT_EXTENDED_CAPACITY
+    : BUGGY_FREIGHT_CAPACITY;
+}
+
+/** The verbatim Spec 39 Phase 4 loading-dock interaction prompt. */
+export const FREIGHT_TRANSFER_PROMPT = '[F] Transfer Surplus Commodities to Buggy Bed';
+
+/** Horizontal dock envelope around the loading dock (m). */
+export const FREIGHT_DOCK_RADIUS_M = 8.0;
+
+/** Purified water per water-flask crate at the dock draw-off (L). */
+export const WATER_CANISTER_VOLUME_L = 10.0;
+
+/** Pantry item id backing the FOOD_RATION freight line (mirrors by value
+ *  `SYNTHETIC_FOOD_PACK` in `base/LifeSupportHydroponics.ts`). */
+export const SYNTHETIC_FOOD_PACK_ID = 'SYNTHETIC_FOOD_PACK';
+
+/** Freight crate silhouette (m) — flat ration-style carton on the bed. */
+export const FREIGHT_CRATE_WIDTH_M = 0.46;
+export const FREIGHT_CRATE_HEIGHT_M = 0.26;
+export const FREIGHT_CRATE_DEPTH_M = 0.4;
+
+/**
+ * Per-commodity crate anchor in the OpenBuggy model frame (x = left,
+ * z = nose), clear of the heist hopper grid rows and the cockpit; units of
+ * one commodity stack vertically above the anchor on the crate deck.
+ */
+export const FREIGHT_CRATE_ANCHORS: Readonly<Record<ColonyFreightCommodity, { x: number; z: number }>> = {
+  FOOD_RATION: { x: 0.36, z: -0.9 },
+  WATER_CANISTER: { x: -0.36, z: -0.9 },
+  OXYGEN_CYLINDER: { x: 0.0, z: -0.42 },
+};
+
+/** Unit counts aboard a freight bed / offered by a silo (absent == 0). */
+export type ColonyFreightManifest = Partial<Record<ColonyFreightCommodity, number>>;
+
+/** Outcome of one `[F]` transfer-surplus packing pass. */
+export interface FreightTransferResult {
+  /** Units packed onto the bed this pass, per commodity. */
+  packed: ColonyFreightManifest;
+  totalUnits: number;
+  /** Crate mass added to the physics cargo loader (kg). */
+  massKg: number;
+  /** Units aboard after the pass. */
+  slotsUsed: number;
+  /** Rack ceiling in force. */
+  capacity: number;
+  /** Rack ran full during the pass. */
+  bedFull: boolean;
+  /** Physics flatbed ceiling (BUGGY_MAX_CARGO) stopped the pass. */
+  cargoLimitReached: boolean;
+}
+
+/** Duck-typed base storage silo feeding the loading dock. */
+export interface ColonyStorageSiloLike {
+  /** Surplus units of `commodity` available for pickup. */
+  getCommodityCount(commodity: ColonyFreightCommodity): number;
+  /** Remove up to `count` units; returns how many were actually taken. */
+  takeCommodities(commodity: ColonyFreightCommodity, count: number): number;
+}
+
+/** Structural mirror of `PantryCrateLike` (Phase 3), zero imports. */
+export interface PantryCrateSourceLike {
+  getCount(itemType: string): number;
+  takeItem(itemType: string, count: number): number;
+}
+
+/**
+ * Adapt a colony pantry crate (Phase 3 hydroponics harvest target) or a
+ * `LifeSupportHydroponics` state machine into a freight silo: its
+ * `SYNTHETIC_FOOD_PACK` stack becomes the FOOD_RATION line.
+ */
+export function freightSiloFromPantryCrate(
+  pantry:
+    | PantryCrateSourceLike
+    | { getFoodPackCount(): number; takeFoodPacks(count: number): number },
+): ColonyStorageSiloLike {
+  if ('getFoodPackCount' in pantry && typeof pantry.getFoodPackCount === 'function') {
+    return {
+      getCommodityCount: (commodity) =>
+        commodity === 'FOOD_RATION' ? Math.max(0, Math.trunc(pantry.getFoodPackCount())) : 0,
+      takeCommodities: (commodity, count) =>
+        commodity === 'FOOD_RATION' ? pantry.takeFoodPacks(Math.trunc(count)) : 0,
+    };
+  }
+  const crate = pantry as PantryCrateSourceLike;
+  return {
+    getCommodityCount: (commodity) =>
+      commodity === 'FOOD_RATION'
+        ? Math.max(0, Math.trunc(crate.getCount(SYNTHETIC_FOOD_PACK_ID)))
+        : 0,
+    takeCommodities: (commodity, count) =>
+      commodity === 'FOOD_RATION' ? crate.takeItem(SYNTHETIC_FOOD_PACK_ID, Math.trunc(count)) : 0,
+  };
+}
+
+/** Structural mirror of the water/electrolysis silo face of `WaterPurifier`
+ *  (Phase 2), zero imports. */
+export interface WaterPurifierSiloSourceLike {
+  getWaterReservoirL(): number;
+  drawPurifiedWater(requestedL: number): number;
+  getLoxCylindersBottled(): number;
+  takeBottledLoxCylinders(requestedCount: number): number;
+}
+
+/**
+ * Adapt the base water purifier / electrolysis bottler into a freight silo:
+ * reservoir litres become WATER_CANISTER units at 10 L per flask (partial
+ * flasks are not shippable), and bottled LOX cylinders become the
+ * OXYGEN_CYLINDER line.
+ */
+export function freightSiloFromWaterPurifier(
+  purifier: WaterPurifierSiloSourceLike,
+): ColonyStorageSiloLike {
+  return {
+    getCommodityCount: (commodity) => {
+      if (commodity === 'WATER_CANISTER') {
+        const liters = purifier.getWaterReservoirL();
+        return Number.isFinite(liters) && liters > 0
+          ? Math.floor(liters / WATER_CANISTER_VOLUME_L)
+          : 0;
+      }
+      if (commodity === 'OXYGEN_CYLINDER') {
+        const bottled = purifier.getLoxCylindersBottled();
+        return Number.isFinite(bottled) && bottled > 0 ? Math.trunc(bottled) : 0;
+      }
+      return 0;
+    },
+    takeCommodities: (commodity, count) => {
+      const want = Number.isFinite(count) ? Math.trunc(count) : 0;
+      if (want <= 0) return 0;
+      if (commodity === 'WATER_CANISTER') {
+        const drawn = purifier.drawPurifiedWater(want * WATER_CANISTER_VOLUME_L);
+        return Number.isFinite(drawn) ? Math.floor((drawn + 1e-9) / WATER_CANISTER_VOLUME_L) : 0;
+      }
+      if (commodity === 'OXYGEN_CYLINDER') {
+        return purifier.takeBottledLoxCylinders(want);
+      }
+      return 0;
+    },
+  };
+}
+
+/** Public view of one stowed freight unit. */
+export interface FreightUnitView {
+  id: number;
+  commodity: ColonyFreightCommodity;
+  label: string;
+  massKg: number;
+  /** Stack position of this unit within its commodity column (0 = deck). */
+  stackIndex: number;
+  /** Model-frame crate centre (x = left, y = up, z = nose). */
+  offset: { x: number; y: number; z: number };
+}
+
+/** Options for {@link BuggyFreightBed}. */
+export interface BuggyFreightBedOptions {
+  /** Route crate mass to the physics cargo loader. */
+  applyMassDelta?: (deltaKg: number) => void;
+  /** Fired once per unit packed onto the bed. */
+  onTransfer?: (unit: FreightUnitView) => void;
+  /** Procedural crate mesh factory (null when the rover is not built). */
+  createCrateMesh?: (
+    commodity: ColonyFreightCommodity,
+    stackIndex: number,
+    offset: { x: number; y: number; z: number },
+  ) => Mesh | null;
+  /** Crate mesh disposer (defaults to `mesh.dispose()`). */
+  disposeCrateMesh?: (mesh: Mesh) => void;
+}
+
+/** Options for {@link OpenBuggy.getFreightPrompt}. */
+export interface FreightPromptOptions {
+  /** Player world position (m). */
+  position?: { x: number; y: number; z: number };
+  /** Loading-dock world anchor (m). */
+  dockAnchor?: { x: number; y: number; z?: number };
+  /** Override dock envelope radius (m). */
+  radiusM?: number;
+  /** Silos to consult: prompt hides itself when none carry surplus. */
+  silos?: ColonyStorageSiloLike | readonly ColonyStorageSiloLike[];
+}
+
+/**
+ * Spec 39 Phase 4: the colony freight flatbed.
+ *
+ * The base loading dock's `[F]` interaction auto-packs crates of food
+ * rations, water flasks and oxygen cylinders from one or more duck-typed
+ * storage silos ({@link ColonyStorageSiloLike}) into the crate rack —
+ * round-robin in canonical {@link COLONY_FREIGHT_TYPES} order until the rack
+ * is full or the silos run dry, respecting the physics flatbed ceiling
+ * (`BUGGY_MAX_CARGO`) so inertia and suspension compression follow.
+ *
+ * Sceneless-safe exactly like {@link BuggyCargoHopper}: without a crate-mesh
+ * factory (or before `OpenBuggy.init()`) units stow bookkeeping-only and
+ * {@link rebuildMeshes} catches the visuals up once the rover exists. All
+ * state mutations flow through this class.
+ */
+export class BuggyFreightBed {
+  private readonly owner: OpenBuggy;
+  private readonly options: BuggyFreightBedOptions;
+  private units: FreightStowedUnit[] = [];
+  private nextId = 1;
+  private bedDisposed = false;
+  private capacity = BUGGY_FREIGHT_CAPACITY;
+
+  constructor(owner: OpenBuggy, options: BuggyFreightBedOptions = {}) {
+    this.owner = owner;
+    this.options = options;
+  }
+
+  /** Crate-rack ceiling (6 stock, 10 with the Tier-2 extended flatbed). */
+  getCapacity(): number {
+    return this.capacity;
+  }
+
+  /** Raise/restore the rack ceiling; clamped to `[1, 10]`. */
+  setCapacity(slots: number): number {
+    if (!Number.isFinite(slots)) return this.capacity;
+    this.capacity = Math.min(BUGGY_FREIGHT_EXTENDED_CAPACITY, Math.max(1, Math.trunc(slots)));
+    return this.capacity;
+  }
+
+  /** True when every crate slot is stowed. */
+  isFull(): boolean {
+    return this.units.length >= this.capacity;
+  }
+
+  /** True with an empty bed. */
+  isEmpty(): boolean {
+    return this.units.length === 0;
+  }
+
+  /** Units of one commodity currently stowed. */
+  getUnitCount(commodity: ColonyFreightCommodity): number {
+    let n = 0;
+    for (const unit of this.units) if (unit.commodity === commodity) n += 1;
+    return n;
+  }
+
+  /** Settlement manifest of everything aboard. */
+  getManifest(): ColonyFreightManifest {
+    const manifest: ColonyFreightManifest = {};
+    for (const unit of this.units) {
+      manifest[unit.commodity] = (manifest[unit.commodity] ?? 0) + 1;
+    }
+    return manifest;
+  }
+
+  /** Σ M_freight (kg) aboard the crate rack. */
+  totalMassKg(): number {
+    let kg = 0;
+    for (const unit of this.units) kg += unit.massKg;
+    return kg;
+  }
+
+  /** Stowed unit views (deck order). */
+  getUnits(): FreightUnitView[] {
+    return this.units.map((unit) => ({
+      id: unit.id,
+      commodity: unit.commodity,
+      label: unit.label,
+      massKg: unit.massKg,
+      stackIndex: unit.stackIndex,
+      offset: { ...unit.offset },
+    }));
+  }
+
+  /** Crate-centre model-frame offset for `commodity` at stack height `i`. */
+  static crateOffset(commodity: ColonyFreightCommodity, stackIndex: number): { x: number; y: number; z: number } {
+    const anchor = FREIGHT_CRATE_ANCHORS[commodity];
+    return {
+      x: anchor.x,
+      y: HOPPER_BED_FLOOR_Y + FREIGHT_CRATE_HEIGHT_M / 2 + Math.max(0, stackIndex) * FREIGHT_CRATE_HEIGHT_M,
+      z: anchor.z,
+    };
+  }
+
+  /**
+   * `[F] Transfer Surplus Commodities to Buggy Bed`: auto-pack crates from
+   * one or more silos into free rack slots. Deterministic round-robin over
+   * canonical commodity order; stops at rack capacity or the physics cargo
+   * ceiling, whichever binds first. Never throws on a misbehaving silo.
+   */
+  transferSurplus(
+    silos: ColonyStorageSiloLike | readonly ColonyStorageSiloLike[],
+  ): FreightTransferResult {
+    const packed: ColonyFreightManifest = {};
+    let totalUnits = 0;
+    let massKg = 0;
+    let cargoLimitReached = false;
+    if (!this.bedDisposed) {
+      const list = (Array.isArray(silos) ? silos : [silos]).filter(
+        (silo): silo is ColonyStorageSiloLike =>
+          silo !== null &&
+          silo !== undefined &&
+          typeof silo.getCommodityCount === 'function' &&
+          typeof silo.takeCommodities === 'function',
+      );
+      for (;;) {
+        if (this.isFull()) break;
+        let placed = false;
+        for (const commodity of COLONY_FREIGHT_TYPES) {
+          if (this.isFull()) break;
+          const unitMass = COLONY_FREIGHT_SPEC[commodity].unitMassKg;
+          if (!this.owner.canAcceptCargo(unitMass)) {
+            cargoLimitReached = true;
+            break;
+          }
+          let taken = 0;
+          for (const silo of list) {
+            let available = 0;
+            try {
+              available = silo.getCommodityCount(commodity);
+              if (!(available > 0)) continue;
+              taken = silo.takeCommodities(commodity, 1);
+            } catch {
+              taken = 0; // misbehaving silo — treat as empty, never throw
+            }
+            if (taken > 0) break;
+          }
+          if (taken <= 0) continue;
+          this.stowUnit(commodity);
+          packed[commodity] = (packed[commodity] ?? 0) + taken;
+          totalUnits += taken;
+          massKg += unitMass * taken;
+          placed = true;
+        }
+        if (!placed) break;
+      }
+    }
+    return {
+      packed,
+      totalUnits,
+      massKg,
+      slotsUsed: this.units.length,
+      capacity: this.capacity,
+      bedFull: this.isFull(),
+      cargoLimitReached,
+    };
+  }
+
+  /**
+   * Unload the crate rack: every stowed unit is dropped, its mesh disposed
+   * and its mass taken back off the physics loader. Returns the manifest
+   * that was aboard for settlement at the trading outpost.
+   */
+  unloadAll(): ColonyFreightManifest {
+    const manifest = this.getManifest();
+    if (this.bedDisposed) return manifest;
+    let massKg = 0;
+    for (const unit of this.units) {
+      massKg += unit.massKg;
+      this.dropMesh(unit);
+    }
+    this.units = [];
+    if (massKg > 0) this.options.applyMassDelta?.(-massKg);
+    return manifest;
+  }
+
+  /** True when `point` sits inside the horizontal dock envelope. */
+  static nearDock(
+    position: { x: number; y: number; z?: number },
+    dockAnchor: { x: number; y: number; z?: number },
+    radiusM: number = FREIGHT_DOCK_RADIUS_M,
+  ): boolean {
+    const safe = Number.isFinite(radiusM) && radiusM > 0 ? radiusM : FREIGHT_DOCK_RADIUS_M;
+    const dx = position.x - dockAnchor.x;
+    const dy = position.y - dockAnchor.y;
+    return Math.hypot(dx, dy) <= safe;
+  }
+
+  /** Create crate meshes for units stowed while sceneless. Idempotent. */
+  rebuildMeshes(): void {
+    if (this.bedDisposed) return;
+    for (const unit of this.units) {
+      if (unit.mesh === null) this.attachMesh(unit);
+    }
+  }
+
+  /** Release the rack's own mesh refs (the owner disposes the entity). */
+  dispose(): void {
+    if (this.bedDisposed) return;
+    this.unloadAll();
+    this.bedDisposed = true;
+  }
+
+  // -- internals ---------------------------------------------------------------
+
+  /** Stow one unit of `commodity` atop its column, load mass, mount mesh. */
+  private stowUnit(commodity: ColonyFreightCommodity): void {
+    const spec = COLONY_FREIGHT_SPEC[commodity];
+    const stackIndex = this.getUnitCount(commodity);
+    const unit: FreightStowedUnit = {
+      id: this.nextId++,
+      commodity,
+      label: spec.label,
+      massKg: spec.unitMassKg,
+      stackIndex,
+      offset: BuggyFreightBed.crateOffset(commodity, stackIndex),
+      mesh: null,
+    };
+    this.units.push(unit);
+    this.attachMesh(unit);
+    this.options.applyMassDelta?.(spec.unitMassKg);
+    this.options.onTransfer?.({
+      id: unit.id,
+      commodity: unit.commodity,
+      label: unit.label,
+      massKg: unit.massKg,
+      stackIndex: unit.stackIndex,
+      offset: { ...unit.offset },
+    });
+  }
+
+  /** Mount the procedural crate mesh for one stowed unit. */
+  private attachMesh(unit: FreightStowedUnit): void {
+    if (unit.mesh !== null) return;
+    unit.mesh = this.options.createCrateMesh?.(unit.commodity, unit.stackIndex, unit.offset) ?? null;
+  }
+
+  /** Dispose + unbind a unit's mesh (teardown races never propagate). */
+  private dropMesh(unit: FreightStowedUnit): void {
+    const mesh = unit.mesh;
+    if (mesh === null) return;
+    unit.mesh = null;
+    try {
+      if (this.options.disposeCrateMesh !== undefined) this.options.disposeCrateMesh(mesh);
+      else mesh.dispose();
+    } catch {
+      // Engine torn down first — never propagate.
+    }
+  }
+}
+
+/** Internal stowage record: public unit view fields + mesh handle. */
+interface FreightStowedUnit {
+  id: number;
+  commodity: ColonyFreightCommodity;
+  label: string;
+  massKg: number;
+  stackIndex: number;
+  offset: { x: number; y: number; z: number };
   mesh: Mesh | null;
 }
 
