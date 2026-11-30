@@ -165,3 +165,252 @@
 .mando-touch-cluster.right {
   right: 16px;
 }
+
+/* ==========================================================================
+   Spec 42 Phase 4 — Combat HUD (TASK-PLAY-089d)
+   ========================================================================== */
+
+/* Center reticle: subtle beskar crosshair, amber on enemy hover,
+   white flash on hitmarker. */
+.mando-reticle {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 26px;
+  height: 26px;
+  transform: translate(-50%, -50%);
+  border: 2px solid rgba(226, 232, 240, 0.75);
+  border-radius: 50%;
+  pointer-events: none;
+  transition: border-color 80ms ease, box-shadow 80ms ease;
+}
+
+.mando-reticle::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  background: rgba(226, 232, 240, 0.9);
+  transform: translate(-50%, -50%);
+}
+
+.mando-reticle.is-hover {
+  border-color: #f59e0b;
+  box-shadow: 0 0 8px rgba(245, 158, 11, 0.65);
+}
+
+.mando-reticle.is-hover::after {
+  background: #f59e0b;
+}
+
+.mando-reticle.is-hit {
+  border-color: #ffffff;
+  box-shadow: 0 0 14px rgba(255, 255, 255, 0.9);
+  transform: translate(-50%, -50%) scale(1.18);
+}
+
+.mando-reticle.is-hit::after {
+  background: #ffffff;
+}
+
+/* Bottom-left: health + beskar + whistling birds charge. */
+.mando-combat-panel {
+  position: absolute;
+  left: 16px;
+  bottom: 110px;
+  width: 280px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  pointer-events: none;
+}
+
+.mando-bar-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.mando-bar-label {
+  width: 56px;
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  color: #94a3b8;
+}
+
+.mando-bar-track {
+  flex: 1;
+  height: 10px;
+  background: rgba(15, 23, 42, 0.75);
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  border-radius: 3px;
+  overflow: hidden;
+}
+
+.mando-bar-fill {
+  height: 100%;
+  transition: width 120ms ease;
+}
+
+.mando-health-bar {
+  background: linear-gradient(90deg, #16a34a, #22c55e);
+}
+
+.mando-health-bar.critical {
+  background: linear-gradient(90deg, #b91c1c, #ef4444);
+  animation: mando-pulse 0.7s ease-in-out infinite;
+}
+
+.mando-beskar-bar {
+  background: linear-gradient(90deg, #9fb4c8, #e2e8f0);
+}
+
+.mando-birds-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.mando-birds-label {
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  color: #cbd5e1;
+  white-space: nowrap;
+}
+
+.mando-birds-charge {
+  flex: 1;
+  height: 6px;
+  background: rgba(15, 23, 42, 0.75);
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  border-radius: 3px;
+  overflow: hidden;
+}
+
+.mando-birds-fill {
+  height: 100%;
+  width: 0%;
+  background: #f59e0b;
+  transition: width 120ms linear;
+}
+
+.mando-birds-fill.ready {
+  background: linear-gradient(90deg, #f59e0b, #fbbf24);
+  animation: mando-pulse 1.1s ease-in-out infinite;
+}
+
+@keyframes mando-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.55; }
+}
+
+/* Top-right: bounty wave / objective tracker + ledger. */
+.mando-bounty-panel {
+  position: absolute;
+  right: 16px;
+  top: 16px;
+  width: 320px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  text-align: right;
+  pointer-events: none;
+}
+
+.mando-objective-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: #fbbf24;
+  letter-spacing: 0.04em;
+}
+
+.mando-enemy-counter {
+  font-size: 13px;
+  color: #e2e8f0;
+}
+
+.mando-ledger-row {
+  display: flex;
+  justify-content: flex-end;
+  gap: 14px;
+  font-size: 12px;
+}
+
+.mando-credits {
+  color: #a3e635;
+}
+
+.mando-ingots {
+  color: #bae6fd;
+}
+
+/* Interact prompt (bottom center, above combat touch cluster). */
+.mando-interact-prompt {
+  position: absolute;
+  left: 50%;
+  bottom: 34%;
+  transform: translateX(-50%);
+  padding: 8px 16px;
+  background: rgba(15, 23, 42, 0.85);
+  border: 1px solid #fbbf24;
+  border-radius: 6px;
+  color: #fbbf24;
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.mando-interact-prompt.is-hidden {
+  display: none;
+}
+
+/* Respawn banner. */
+.mando-respawn-banner {
+  position: absolute;
+  left: 50%;
+  top: 28%;
+  transform: translateX(-50%);
+  padding: 10px 20px;
+  background: rgba(127, 29, 29, 0.85);
+  border: 1px solid #ef4444;
+  border-radius: 6px;
+  color: #fecaca;
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.mando-respawn-banner.is-hidden {
+  display: none;
+}
+
+/* Combat touch cluster sits above the utility cluster on the right. */
+.mando-combat-cluster {
+  bottom: 100px;
+  flex-direction: column-reverse;
+}
+
+.mando-fire-btn {
+  border-color: #ef4444;
+  color: #fecaca;
+}
+
+.mando-birds-btn {
+  border-color: #f59e0b;
+  color: #fde68a;
+}
+
+.mando-interact-btn {
+  border-color: #22c55e;
+  color: #bbf7d0;
+}
