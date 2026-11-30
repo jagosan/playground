@@ -138,6 +138,18 @@ import {
   RADIO_TOWER_DEFAULTS,
   type RadioTowerOptions,
 } from '../infrastructure/RadioTower.ts';
+// Spec 39 Phase 1: base power bus + sun-tracking solar arrays (tracking slerp,
+// cosine generation law, battery integration and persistence contracts all
+// answer before the mesh build).
+import {
+  BasePowerGrid,
+  SOLAR_FARM_ANCHOR,
+  type PowerFlow,
+} from '../base/BasePowerGrid.ts';
+import {
+  TrackingSolarArray,
+  type SolarFarmAssembly,
+} from '../base/TrackingSolarArray.ts';
 
 // ---------------------------------------------------------------------------
 // Options & tuning
@@ -913,6 +925,15 @@ export class WorldScene {
    */
   private coreMiningRig: CoreMiningRig | null = null;
 
+  /**
+   * Spec 39 Phase 1: colony power-grid state machine (null before
+   * {@link buildSolarFarm} / after dispose).
+   */
+  private powerGrid: BasePowerGrid | null = null;
+
+  /** Spec 39 Phase 1: procedural tracking-array farm (null before build). */
+  private solarFarm: SolarFarmAssembly | null = null;
+
   constructor(options: WorldSceneOptions = {}) {
     this.options = {
       ...options,
@@ -1021,6 +1042,11 @@ export class WorldScene {
       const dtMs = this.engine?.getDeltaTime() ?? 16.7;
       this.radioTower.update(dtMs / 1000);
     }
+    // Spec 39 Phase 1: power-bus tick + sun-tracking servo slew.
+    if (this.solarFarm !== null) {
+      const dtMs = this.engine?.getDeltaTime() ?? 16.7;
+      this.updatePowerGrid(dtMs / 1000);
+    }
     // Spec 23 §2.1.4: re-evaluate the Hapke opposition surge against the
     // current camera view before every frame is submitted.
     this.updateOppositionSurge();
@@ -1056,6 +1082,10 @@ export class WorldScene {
     }
     if (this.radioTower !== null) {
       this.radioTower.update(dtMs / 1000);
+    }
+    // Spec 39 Phase 1: power-bus tick + sun-tracking servo slew.
+    if (this.solarFarm !== null) {
+      this.updatePowerGrid(dtMs / 1000);
     }
     if (this.xcorpCitadel === null) return null;
     return this.xcorpCitadel.update(dtMs / 1000, playerWorldPos);
@@ -1280,6 +1310,25 @@ export class WorldScene {
       }
       this.radioTower = null;
     }
+
+    // Spec 39 Phase 1: tear down the tracking solar farm — every rig disposes
+    // its own meshes/materials; the farm root goes with the terrain tree.
+    if (this.solarFarm !== null) {
+      for (const rig of this.solarFarm.arrays) {
+        try {
+          rig.dispose();
+        } catch {
+          /* already gone */
+        }
+      }
+      try {
+        this.solarFarm.root.dispose(false, true);
+      } catch {
+        /* already gone */
+      }
+      this.solarFarm = null;
+    }
+    this.powerGrid = null;
 
     // Spec 37 Phase 5: tear down the outpost maintenance bay — floodlights
     // explicitly (lights live outside the node tree), assembly + its
@@ -1729,6 +1778,100 @@ export class WorldScene {
   /** The Frontier Radio Tower, or null before build / after dispose. */
   getRadioTower(): RadioTower | null {
     return this.disposed ? null : this.radioTower;
+  }
+
+  // -- Spec 39 Phase 1: base power bus & tracking solar arrays --------------------
+
+  /**
+   * Commission the Touchdown Alpha tracking solar farm (Spec 39 §2.1/§3
+   * Phase 1): one procedural dual-axis gimbal gantry per installed
+   * {@link BasePowerGrid} array, seated on the sampled terrain at each
+   * array's anchor footprint (footings never buried). Idempotent — repeat
+   * calls return the live assembly. Rigs stay index-aligned with
+   * `grid.getArrays()` so {@link updatePowerGrid} can servo each panel to
+   * its own live normal. The grid state machine answers even before this
+   * call via `getPowerGrid()` / `new BasePowerGrid()`.
+   */
+  buildSolarFarm(options: { grid?: BasePowerGrid } = {}): SolarFarmAssembly {
+    if (this.solarFarm !== null) return this.solarFarm;
+    const scene = this.requireScene();
+    const grid = options.grid ?? this.powerGrid ?? new BasePowerGrid();
+    this.powerGrid = grid;
+
+    const farmRoot = new TransformNode('solar-farm-root', scene);
+    if (this.terrainRoot !== null) farmRoot.parent = this.terrainRoot;
+
+    const rigs: TrackingSolarArray[] = [];
+    const units = grid.getArrays();
+    for (let i = 0; i < units.length; i += 1) {
+      const unit = units[i];
+      if (unit === undefined) continue;
+      const ground = this.getGroundHeightAt(unit.anchor.x, unit.anchor.y);
+      const rig = new TrackingSolarArray({
+        id: unit.id,
+        worldPosition: { x: unit.anchor.x, y: unit.anchor.y, z: ground },
+        widthM: unit.widthM,
+        lengthM: unit.lengthM,
+      }).init(scene);
+      rig.orient(unit.normal);
+      const rootNode = rig.getRootNode();
+      if (rootNode !== null) rootNode.parent = farmRoot;
+      this.registerShadowCasters(rig.getShadowCasterMeshes());
+      rigs.push(rig);
+    }
+
+    this.solarFarm = {
+      root: farmRoot,
+      arrays: rigs,
+      center: { x: SOLAR_FARM_ANCHOR.x, y: SOLAR_FARM_ANCHOR.y },
+    };
+    return this.solarFarm;
+  }
+
+  /** The tracking solar farm, or null before build / after dispose. */
+  getSolarFarm(): SolarFarmAssembly | null {
+    return this.disposed ? null : this.solarFarm;
+  }
+
+  /**
+   * The live power-grid state machine (created lazily by
+   * {@link buildSolarFarm} or injected there; null before both, after
+   * dispose).
+   */
+  getPowerGrid(): BasePowerGrid | null {
+    return this.disposed ? null : this.powerGrid;
+  }
+
+  /**
+   * Tick the colony power bus one frame (Spec 39 Phase 1): slew every
+   * tracking-array normal toward the live sun direction at the grid's
+   * ω_track, integrate the battery state of charge, and servo the physical
+   * yaw/pitch gimbals onto the resulting normals. Returns the power-flow
+   * snapshot (null before the farm exists / after dispose). `dtSeconds` is
+   * real time; the grid's internal timescale compresses sim time.
+   */
+  updatePowerGrid(dtSeconds: number): PowerFlow | null {
+    if (this.disposed || this.solarFarm === null || this.powerGrid === null) return null;
+    const sunWorld = this.sunDirectionWorld() ?? { x: 0, y: 0, z: 1 };
+    const flow = this.powerGrid.update(sunWorld, dtSeconds);
+    const units = this.powerGrid.getArrays();
+    for (let i = 0; i < this.solarFarm.arrays.length; i += 1) {
+      const rig = this.solarFarm.arrays[i];
+      const unit = units[i];
+      if (rig !== undefined && unit !== undefined) rig.orient(unit.normal);
+    }
+    return flow;
+  }
+
+  /**
+   * Unit vector from the base toward the sun in the WORLD frame (z↑),
+   * derived from the scene key light (whose `.direction` points *from* the
+   * sun, hence the negation). Null when lighting is not built yet.
+   */
+  private sunDirectionWorld(): { x: number; y: number; z: number } | null {
+    if (this.sun === null) return null;
+    const d = this.sun.direction;
+    return babylonToWorld(new Vector3(-d.x, -d.y, -d.z));
   }
 
   // -- Spec 37 Phase 5: outpost maintenance bay ----------------------------------

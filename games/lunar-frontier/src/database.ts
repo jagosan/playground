@@ -15,6 +15,10 @@
 
 import sqlite3 from 'sqlite3';
 
+// Spec 39 Phase 1: power-grid persistence contract (schema owned by the
+// BasePowerGrid module so client and server shards can never drift).
+import { PowerGridRepository, POWER_GRID_SCHEMA_SQL } from './base/BasePowerGrid';
+
 // ---------------------------------------------------------------------------
 // Row / entity types
 // ---------------------------------------------------------------------------
@@ -418,6 +422,10 @@ export class DatabaseManager {
         CREATE INDEX IF NOT EXISTS idx_rail_status ON rail_tracks (status);
       `);
 
+      // Spec 39 Phase 1 — per-player base power grid shard: stored energy
+      // level, installed tracking arrays and battery cells (idempotent).
+      await this.exec(POWER_GRID_SCHEMA_SQL);
+
       this.initialized = true;
     } catch (err) {
       // Never leak a half-open handle if setup fails.
@@ -443,6 +451,16 @@ export class DatabaseManager {
 
   isOpen(): boolean {
     return this.db !== null;
+  }
+
+  /**
+   * Spec 39 Phase 1: authoritative per-player power-grid repository for the
+   * `base_power_grid` shard (energy level, installed tracking arrays, battery
+   * cells). The manager itself structurally satisfies the repository's
+   * SqliteLike executor contract.
+   */
+  getPowerGridRepository(): PowerGridRepository {
+    return new PowerGridRepository(this);
   }
 
   // -- generic low-level access ---------------------------------------------
