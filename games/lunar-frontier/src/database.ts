@@ -20,6 +20,8 @@ import sqlite3 from 'sqlite3';
 import { PowerGridRepository, POWER_GRID_SCHEMA_SQL } from './base/BasePowerGrid';
 // Spec 39 Phase 2: water-purifier & electrolysis persistence contract.
 import { WaterPurifierRepository, WATER_PURIFIER_SCHEMA_SQL } from './base/WaterPurifier';
+// Spec 39 Phase 3: hydroponic vats & growth-cycle persistence contract.
+import { HydroponicsRepository, HYDROPONICS_SCHEMA_SQL } from './base/LifeSupportHydroponics';
 
 // ---------------------------------------------------------------------------
 // Row / entity types
@@ -432,6 +434,10 @@ export class DatabaseManager {
       // hopper ice/cryo-water, distillation reservoir, LOX/H2 reserves.
       await this.exec(WATER_PURIFIER_SCHEMA_SQL);
 
+      // Spec 39 Phase 3 — per-player hydroponic vat shard: growth cycle,
+      // nutrient buffer, colony pantry food-pack count.
+      await this.exec(HYDROPONICS_SCHEMA_SQL);
+
       this.initialized = true;
     } catch (err) {
       // Never leak a half-open handle if setup fails.
@@ -476,6 +482,15 @@ export class DatabaseManager {
    */
   getWaterPurifierRepository(): WaterPurifierRepository {
     return new WaterPurifierRepository(this);
+  }
+
+  /**
+   * Spec 39 Phase 3: authoritative per-player hydroponic-vat repository for
+   * the `base_hydroponics` shard (growth cycle progress, nutrient water
+   * buffer, colony pantry food-pack count, CO₂/O₂ scrubbing telemetry).
+   */
+  getHydroponicsRepository(): HydroponicsRepository {
+    return new HydroponicsRepository(this);
   }
 
   // -- generic low-level access ---------------------------------------------

@@ -157,6 +157,37 @@ import {
   type PlssRefillTarget,
   type WaterPurifierFlow,
 } from '../base/WaterPurifier.ts';
+// Spec 39 Phase 3: subterranean hydroponic vats & growth cycling (glass
+// bioreactor columns, swirl-bubble aeration, pantry auto-spawn state machine).
+import {
+  HYDROPONICS_ANCHOR,
+  LifeSupportHydroponics,
+  type HydroponicsFlow,
+} from '../base/LifeSupportHydroponics.ts';
+import { PointLight } from '@babylonjs/core/Lights/pointLight.js';
+import { ParticleSystem } from '@babylonjs/core/Particles/particleSystem.js';
+
+/**
+ * Spec 39 Phase 3: procedural Tier 1 hydroponic vat row returned by
+ * {@link WorldScene.buildHydroponicVats}. `particleSystems` stay empty under
+ * `NullEngine` (GPU particles skipped); `bubbleFallbacks` carries one
+ * lightweight TransformNode per column so headless harnesses exercise the
+ * same lifecycle with zero canvas/GLB dependencies.
+ */
+export interface HydroponicVatsAssembly {
+  root: TransformNode;
+  meshes: Mesh[];
+  materials: PBRMaterial[];
+  /** Magenta/cyan growth-glow point lights (always built, NullEngine-safe). */
+  lights: PointLight[];
+  /** Per-column swirl-bubble GPU particle systems (empty under NullEngine). */
+  particleSystems: ParticleSystem[];
+  /** Per-column bubble fallback nodes (populated under NullEngine). */
+  bubbleFallbacks: TransformNode[];
+  /** Colony pantry crate mesh receiving automatic food-pack spawns. */
+  pantryCrate: Mesh;
+  worldPosition: { x: number; y: number; z: number };
+}
 
 // ---------------------------------------------------------------------------
 // Options & tuning
@@ -955,6 +986,21 @@ export class WorldScene {
     worldPosition: { x: number; y: number; z: number };
   } | null = null;
 
+  /**
+   * Spec 39 Phase 3: subterranean hydroponic vat state machine (null before
+   * {@link buildHydroponicVats} / after dispose).
+   */
+  private hydroponics: LifeSupportHydroponics | null = null;
+
+  /** Spec 39 Phase 3: procedural Tier 1 bioreactor vat row assembly. */
+  private hydroponicVats: HydroponicVatsAssembly | null = null;
+
+  /** Spec 39 Phase 3: visual shimmer clock (s) for algae emissive pulse. */
+  private hydroponicsVisualClockS = 0;
+
+  /** Spec 39 Phase 3: shared algae culture material (growth-pulse modulated). */
+  private hydroponicsAlgaeMat: PBRMaterial | null = null;
+
   constructor(options: WorldSceneOptions = {}) {
     this.options = {
       ...options,
@@ -1073,6 +1119,11 @@ export class WorldScene {
       const dtMs = this.engine?.getDeltaTime() ?? 16.7;
       this.updateWaterPurifier(dtMs / 1000);
     }
+    // Spec 39 Phase 3: hydroponic vat growth-cycle tick.
+    if (this.hydroponics !== null) {
+      const dtMs = this.engine?.getDeltaTime() ?? 16.7;
+      this.updateHydroponics(dtMs / 1000);
+    }
     // Spec 23 §2.1.4: re-evaluate the Hapke opposition surge against the
     // current camera view before every frame is submitted.
     this.updateOppositionSurge();
@@ -1116,6 +1167,10 @@ export class WorldScene {
     // Spec 39 Phase 2: water distillation + electrolysis tick.
     if (this.waterPurifier !== null) {
       this.updateWaterPurifier(dtMs / 1000);
+    }
+    // Spec 39 Phase 3: hydroponic vat growth-cycle tick.
+    if (this.hydroponics !== null) {
+      this.updateHydroponics(dtMs / 1000);
     }
     if (this.xcorpCitadel === null) return null;
     return this.xcorpCitadel.update(dtMs / 1000, playerWorldPos);
@@ -1384,6 +1439,55 @@ export class WorldScene {
       this.waterPurifierGantry = null;
     }
     this.waterPurifier = null;
+
+    // Spec 39 Phase 3: tear down the hydroponic vat row — GPU bubble systems
+    // and their textures, growth-glow lights (lights live outside the node
+    // tree), then the assembly meshes/materials via the root's dispose.
+    if (this.hydroponicVats !== null) {
+      for (const ps of this.hydroponicVats.particleSystems) {
+        try {
+          ps.dispose();
+        } catch {
+          /* already gone */
+        }
+      }
+      for (const node of this.hydroponicVats.bubbleFallbacks) {
+        try {
+          node.dispose();
+        } catch {
+          /* already gone */
+        }
+      }
+      for (const light of this.hydroponicVats.lights) {
+        try {
+          light.dispose();
+        } catch {
+          /* already gone */
+        }
+      }
+      for (const m of this.hydroponicVats.meshes) {
+        try {
+          m.dispose();
+        } catch {
+          /* already gone */
+        }
+      }
+      for (const mat of this.hydroponicVats.materials) {
+        try {
+          mat.dispose();
+        } catch {
+          /* already gone */
+        }
+      }
+      try {
+        this.hydroponicVats.root.dispose(false, true);
+      } catch {
+        /* already gone */
+      }
+      this.hydroponicVats = null;
+    }
+    this.hydroponics = null;
+    this.hydroponicsAlgaeMat = null;
 
     // Spec 37 Phase 5: tear down the outpost maintenance bay — floodlights
     // explicitly (lights live outside the node tree), assembly + its
@@ -2090,6 +2194,378 @@ export class WorldScene {
     if (this.disposed || this.waterPurifier === null) return null;
     const powered = this.powerGrid !== null ? !this.powerGrid.isBlackout() : true;
     return this.waterPurifier.update(dtSeconds, { powered, suit });
+  }
+
+  // -- Spec 39 Phase 3: subterranean hydroponic vats & growth cycling -----------
+
+  /**
+   * Commission the Tier 1 hydroponic algae-bioreactor row (Spec 39 §2.3 &
+   * §3 Phase 3): 4 transparent glass columns with emerald *Spirulina* culture
+   * cores, internal swirl-bubble aeration (GPU `ParticleSystem`s on real
+   * engines, lightweight fallback nodes under `NullEngine`), alternating
+   * magenta/cyan growth-glow point lights casting soft ambient bounce across
+   * the basalt chamber walls, a nutrient manifold manifold, and the colony
+   * pantry crate that automatically receives 1× `SYNTHETIC_FOOD_PACK` every
+   * completed 180 s growth cycle. Seated at {@link HYDROPONICS_ANCHOR}
+   * (Z = −15 m, Tier 1 living mezzanine). Idempotent.
+   */
+  buildHydroponicVats(options: {
+    hydroponics?: LifeSupportHydroponics;
+    anchor?: { x: number; y: number; z?: number };
+  } = {}): HydroponicVatsAssembly & { hydroponics: LifeSupportHydroponics } {
+    const scene = this.requireScene();
+    const anchorX = options.anchor?.x ?? HYDROPONICS_ANCHOR.x;
+    const anchorY = options.anchor?.y ?? HYDROPONICS_ANCHOR.y;
+    // Subterranean seat: honour an explicit z, otherwise the canonical Tier 1
+    // floor at Z = −15 m (never ground-sampled — this row lives below grade).
+    const seatZ =
+      options.anchor?.z !== undefined && Number.isFinite(options.anchor.z)
+        ? options.anchor.z
+        : HYDROPONICS_ANCHOR.z;
+    const worldPosition = { x: anchorX, y: anchorY, z: seatZ };
+
+    const hydroponics =
+      options.hydroponics ??
+      this.hydroponics ??
+      new LifeSupportHydroponics({ anchor: worldPosition });
+    hydroponics.setAnchor(worldPosition);
+    // Closed loop: feed the vats from the Phase 2 purifier reservoir when it
+    // has already been built (otherwise attach later via the module itself).
+    if (this.waterPurifier !== null) hydroponics.attachWaterSupply(this.waterPurifier);
+    this.hydroponics = hydroponics;
+
+    if (this.hydroponicVats !== null) {
+      return { ...this.hydroponicVats, hydroponics };
+    }
+
+    const root = new TransformNode('hydroponics-vat-row-root', scene);
+    if (this.terrainRoot !== null) root.parent = this.terrainRoot;
+    root.position.copyFrom(worldToBabylon(worldPosition));
+
+    /** Parent a mesh at local (dx, dy, z) — physics frame → Babylon (x, z↑, −y). */
+    const put = (m: Mesh, dx: number, dy: number, z: number): Mesh => {
+      m.parent = root;
+      m.position.set(dx, z, -dy);
+      meshes.push(m);
+      return m;
+    };
+
+    // -- Materials -------------------------------------------------------------
+    const steelMat = new PBRMaterial('hydroponics-steel-mat', scene);
+    steelMat.albedoColor = new Color3(0.68, 0.7, 0.72);
+    steelMat.metallic = 0.85;
+    steelMat.roughness = 0.32;
+    steelMat.environmentIntensity = 0.1;
+
+    // Transparent borosilicate glass shader for the culture columns.
+    const glassMat = new PBRMaterial('hydroponics-glass-mat', scene);
+    glassMat.albedoColor = new Color3(0.78, 0.92, 0.96);
+    glassMat.metallic = 0.05;
+    glassMat.roughness = 0.06;
+    glassMat.alpha = 0.18;
+    glassMat.emissiveColor = new Color3(0.02, 0.05, 0.03);
+    glassMat.environmentIntensity = 0.2;
+
+    // Emerald Spirulina algae culture core (growth-cycle emissive pulse).
+    const algaeMat = new PBRMaterial('hydroponics-algae-mat', scene);
+    algaeMat.albedoColor = new Color3(0.1, 0.62, 0.34);
+    algaeMat.emissiveColor = new Color3(0.05, 0.32, 0.18);
+    algaeMat.metallic = 0;
+    algaeMat.roughness = 0.55;
+    algaeMat.alpha = 0.92;
+    algaeMat.environmentIntensity = 0.1;
+    this.hydroponicsAlgaeMat = algaeMat;
+
+    // Alternating magenta / cyan grow-light rings.
+    const magentaGlowMat = new PBRMaterial('hydroponics-magenta-glow-mat', scene);
+    magentaGlowMat.albedoColor = new Color3(0.35, 0.05, 0.28);
+    magentaGlowMat.emissiveColor = new Color3(0.92, 0.1, 0.72);
+    magentaGlowMat.metallic = 0.1;
+    magentaGlowMat.roughness = 0.4;
+
+    const cyanGlowMat = new PBRMaterial('hydroponics-cyan-glow-mat', scene);
+    cyanGlowMat.albedoColor = new Color3(0.03, 0.3, 0.32);
+    cyanGlowMat.emissiveColor = new Color3(0.06, 0.86, 0.9);
+    cyanGlowMat.metallic = 0.1;
+    cyanGlowMat.roughness = 0.4;
+
+    // Colony pantry crate + amber ID trim.
+    const crateMat = new PBRMaterial('hydroponics-pantry-crate-mat', scene);
+    crateMat.albedoColor = new Color3(0.44, 0.34, 0.2);
+    crateMat.metallic = 0.05;
+    crateMat.roughness = 0.85;
+
+    const crateTrimMat = new PBRMaterial('hydroponics-pantry-trim-mat', scene);
+    crateTrimMat.albedoColor = new Color3(0.4, 0.28, 0.04);
+    crateTrimMat.emissiveColor = new Color3(0.9, 0.6, 0.08);
+    crateTrimMat.metallic = 0.2;
+    crateTrimMat.roughness = 0.5;
+
+    const materials: PBRMaterial[] = [
+      steelMat,
+      glassMat,
+      algaeMat,
+      magentaGlowMat,
+      cyanGlowMat,
+      crateMat,
+      crateTrimMat,
+    ];
+    const meshes: Mesh[] = [];
+
+    // -- Foundation skid & nutrient manifold -----------------------------------
+    put(
+      MeshBuilder.CreateBox('hydroponics-skid', { width: 6.6, depth: 3.2, height: 0.08 }, scene),
+      0, 0, 0.04,
+    ).material = steelMat;
+
+    const manifold = MeshBuilder.CreateCylinder(
+      'hydroponics-nutrient-manifold',
+      { diameter: 0.16, height: 5.9, tessellation: 10 },
+      scene,
+    );
+    manifold.parent = root;
+    // Cylinder axis is local +Y; swing it onto world X behind the column row.
+    manifold.rotation.set(0, 0, Math.PI / 2);
+    manifold.position.set(0, 3.62, 1.0);
+    manifold.material = steelMat;
+    meshes.push(manifold);
+
+    // -- 4 illuminated glass bioreactor columns --------------------------------
+    const eng = scene.getEngine();
+    const isNullEngine =
+      eng instanceof NullEngine || eng.getClassName() === 'NullEngine' || eng.name === 'NullEngine';
+    const particleSystems: ParticleSystem[] = [];
+    const bubbleFallbacks: TransformNode[] = [];
+    const bubbleTexture = isNullEngine ? null : this.makeBubbleSpriteTexture(scene);
+
+    for (let i = 0; i < 4; i += 1) {
+      const cx = -2.1 + i * 1.4;
+      const glowRingMat = i % 2 === 0 ? magentaGlowMat : cyanGlowMat;
+
+      const pedestal = put(
+        MeshBuilder.CreateCylinder(
+          `hydroponics-vat-pedestal-${i}`,
+          { diameter: 1.35, height: 0.25, tessellation: 14 },
+          scene,
+        ),
+        cx, 0, 0.205,
+      );
+      pedestal.material = steelMat;
+
+      // Transparent glass culture column.
+      put(
+        MeshBuilder.CreateCylinder(
+          `hydroponics-vat-glass-${i}`,
+          { diameterTop: 1.15, diameterBottom: 1.15, height: 3.0, tessellation: 20 },
+          scene,
+        ),
+        cx, 0, 1.83,
+      ).material = glassMat;
+
+      // Internal emerald algae culture core.
+      put(
+        MeshBuilder.CreateCylinder(
+          `hydroponics-vat-algae-${i}`,
+          { diameterTop: 0.9, diameterBottom: 0.9, height: 2.62, tessellation: 16 },
+          scene,
+        ),
+        cx, 0, 1.74,
+      ).material = algaeMat;
+
+      const ring = put(
+        MeshBuilder.CreateTorus(
+          `hydroponics-vat-glow-ring-${i}`,
+          { diameter: 1.26, thickness: 0.09, tessellation: 20 },
+          scene,
+        ),
+        cx, 0, 0.42,
+      );
+      ring.material = glowRingMat;
+
+      const cap = put(
+        MeshBuilder.CreateCylinder(
+          `hydroponics-vat-cap-${i}`,
+          { diameter: 1.3, height: 0.18, tessellation: 14 },
+          scene,
+        ),
+        cx, 0, 3.42,
+      );
+      cap.material = steelMat;
+
+      const fitting = put(
+        MeshBuilder.CreateSphere(
+          `hydroponics-vat-fitting-${i}`,
+          { diameter: 0.26, segments: 8 },
+          scene,
+        ),
+        cx, 0, 3.62,
+      );
+      fitting.material = steelMat;
+
+      // Internal swirling bubble aeration: GPU ParticleSystem on real engines;
+      // NullEngine skips the particle shader pipeline entirely (repo law) and
+      // tracks a fallback node so headless harnesses exercise the lifecycle.
+      const bubbleBabylon = new Vector3(cx, 1.0, 0);
+      if (isNullEngine || bubbleTexture === null) {
+        const fallback = new TransformNode(`hydroponics-bubble-fallback-${i}`, scene);
+        fallback.parent = root;
+        fallback.position.copyFrom(bubbleBabylon);
+        bubbleFallbacks.push(fallback);
+      } else {
+        const ps = new ParticleSystem(`hydroponics-swirl-bubbles-${i}`, 220, scene);
+        ps.emitter = bubbleBabylon;
+        ps.minEmitBox = new Vector3(-0.32, -0.7, -0.32);
+        ps.maxEmitBox = new Vector3(0.32, 0.7, 0.32);
+        // Lateral swirl spread with buoyant rise.
+        ps.direction1 = new Vector3(-0.22, 0.45, -0.22);
+        ps.direction2 = new Vector3(0.22, 0.95, 0.22);
+        ps.minEmitPower = 0.14;
+        ps.maxEmitPower = 0.5;
+        ps.gravity = new Vector3(0, 0.28, 0); // buoyancy inside the culture
+        ps.minLifeTime = 1.1;
+        ps.maxLifeTime = 2.6;
+        ps.minSize = 0.015;
+        ps.maxSize = 0.07;
+        ps.color1 = new Color4(0.6, 1.0, 0.95, 0.85);
+        ps.color2 = new Color4(0.95, 0.6, 1.0, 0.55);
+        ps.colorDead = new Color4(0.7, 0.95, 1.0, 0);
+        ps.blendMode = ParticleSystem.BLENDMODE_ADD;
+        ps.emitRate = hydroponics.getBubbleAerationRate();
+        ps.updateSpeed = 1;
+        ps.start();
+        particleSystems.push(ps);
+      }
+    }
+
+    // -- Colony pantry crate -----------------------------------------------------
+    const pantryCrate = put(
+      MeshBuilder.CreateBox('hydroponics-colony-pantry-crate', { size: 0.9 }, scene),
+      2.6, 1.6, 0.53,
+    );
+    pantryCrate.material = crateMat;
+    put(
+      MeshBuilder.CreateBox('hydroponics-pantry-crate-trim', { width: 0.96, depth: 0.96, height: 0.07 }, scene),
+      2.6, 1.6, 0.53,
+    ).material = crateTrimMat;
+
+    // -- Magenta / cyan growth-glow point lights ---------------------------------
+    // Alternating colored sources wash the row so soft ambient bounce bounces
+    // off the surrounding basalt chamber walls (Spec 39 §3 Phase 3).
+    const lights: PointLight[] = [];
+    const glowSpecs: Array<{ name: string; x: number; y: number; z: number; color: Color3 }> = [
+      { name: 'hydroponics-glow-magenta-0', x: -1.4, y: 1.1, z: 2.4, color: new Color3(0.92, 0.16, 0.72) },
+      { name: 'hydroponics-glow-cyan-0', x: -1.4, y: -1.3, z: 2.4, color: new Color3(0.1, 0.85, 0.9) },
+      { name: 'hydroponics-glow-magenta-1', x: 2.1, y: 1.1, z: 2.4, color: new Color3(0.92, 0.16, 0.72) },
+      { name: 'hydroponics-glow-cyan-1', x: 2.1, y: -1.3, z: 2.4, color: new Color3(0.1, 0.85, 0.9) },
+    ];
+    for (const spec of glowSpecs) {
+      const light = new PointLight(spec.name, worldToBabylon({ x: spec.x, y: spec.y, z: spec.z }), scene);
+      light.diffuse = spec.color;
+      light.specular = spec.color;
+      light.intensity = 0.9;
+      light.range = 14;
+      if (this.terrainRoot !== null) light.parent = this.terrainRoot;
+      lights.push(light);
+    }
+
+    this.hydroponicVats = {
+      root,
+      meshes,
+      materials,
+      lights,
+      particleSystems,
+      bubbleFallbacks,
+      pantryCrate,
+      worldPosition,
+    };
+    return { ...this.hydroponicVats, hydroponics };
+  }
+
+  /**
+   * Procedural soft-sphere bubble sprite (32×32 RGBA typed-array RawTexture,
+   * NullEngine-safe upload with zero DOM/canvas dependency) used by the
+   * hydroponic swirl-bubble particle systems.
+   */
+  private makeBubbleSpriteTexture(scene: Scene): RawTexture {
+    const size = 32;
+    const data = new Uint8Array(size * size * 4);
+    const c = (size - 1) / 2;
+    for (let y = 0; y < size; y += 1) {
+      for (let x = 0; x < size; x += 1) {
+        const d = Math.hypot(x - c, y - c) / (size / 2);
+        const core = Math.max(0, 1 - d);
+        const rim = Math.exp(-Math.pow((d - 0.82) / 0.14, 2));
+        const hlX = Math.max(0, 1 - Math.hypot(x - c * 0.55, y - c * 0.5) / (size * 0.22));
+        const a = Math.min(1, Math.pow(core, 1.6) * 0.75 + rim * 0.9 + hlX * 0.8);
+        const i4 = (y * size + x) * 4;
+        data[i4] = 215;
+        data[i4 + 1] = 250;
+        data[i4 + 2] = 255;
+        data[i4 + 3] = Math.round(a * 255);
+      }
+    }
+    return new RawTexture(
+      data,
+      size,
+      size,
+      Constants.TEXTUREFORMAT_RGBA,
+      scene,
+      true,
+      false,
+      Constants.TEXTURE_TRILINEAR_SAMPLINGMODE,
+    );
+  }
+
+  /** The live hydroponic vat state machine, or null before build / after dispose. */
+  getHydroponics(): LifeSupportHydroponics | null {
+    return this.disposed ? null : this.hydroponics;
+  }
+
+  /** The live hydroponic vat row assembly, or null before build / after dispose. */
+  getHydroponicVats(): HydroponicVatsAssembly | null {
+    return this.disposed ? null : this.hydroponicVats;
+  }
+
+  /**
+   * Tick the hydroponic vats one frame (Spec 39 Phase 3): advance the growth
+   * cycle (pausing automatically when the power grid reports blackout), then
+   * modulate the glass-column visuals — algae emissive pulse with growth,
+   * magenta/cyan glow intensity, and swirl-bubble emission rate.
+   */
+  updateHydroponics(
+    dtSeconds: number,
+    options: { powered?: boolean } = {},
+  ): HydroponicsFlow | null {
+    if (this.disposed || this.hydroponics === null) return null;
+    const powered =
+      options.powered ?? (this.powerGrid !== null ? !this.powerGrid.isBlackout() : true);
+    const flow = this.hydroponics.update(dtSeconds, { powered });
+
+    // Visual modulation (pure property writes — safe under NullEngine).
+    if (this.hydroponicVats !== null) {
+      const dt = Number.isFinite(dtSeconds) && dtSeconds > 0 ? dtSeconds : 0;
+      this.hydroponicsVisualClockS += dt;
+      const g = flow.growthProgressPercent / 100;
+      const shimmer = 0.5 + 0.5 * Math.sin(this.hydroponicsVisualClockS * 1.7);
+      if (this.hydroponicsAlgaeMat !== null) {
+        this.hydroponicsAlgaeMat.emissiveColor.set(
+          0.04 + 0.03 * g,
+          (0.26 + 0.22 * g) * (0.85 + 0.15 * shimmer),
+          0.16 + 0.06 * g,
+        );
+      }
+      const glow = flow.isGrowing ? 0.8 + 0.35 * g + 0.08 * shimmer : 0.45;
+      for (const light of this.hydroponicVats.lights) {
+        light.intensity = glow;
+      }
+      const bubbleRate = flow.isGrowing
+        ? flow.bubbleRatePerSecond
+        : flow.bubbleRatePerSecond * 0.25;
+      for (const ps of this.hydroponicVats.particleSystems) {
+        ps.emitRate = bubbleRate;
+      }
+    }
+    return flow;
   }
 
   // -- Spec 37 Phase 5: outpost maintenance bay ----------------------------------

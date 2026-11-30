@@ -18,6 +18,7 @@
     "src/base/BasePowerGrid.ts",
     "src/base/TrackingSolarArray.ts",
     "src/base/WaterPurifier.ts",
+    "src/base/LifeSupportHydroponics.ts",
     "src/base/SubterraneanExcavator.ts",
     "src/base/SubterraneanChamberBuilder.ts",
     "src/base/CoreMiningRig.ts",
