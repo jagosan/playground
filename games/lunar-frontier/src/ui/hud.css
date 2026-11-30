@@ -3494,3 +3494,59 @@
     min-width: 160px;
   }
 }
+
+/* ==========================================================================
+   Spec 39 Phase 5 — Colony Base Overview Management Card (#lunar-hud-base-overview)
+   ========================================================================== */
+
+#lunar-hud-base-overview {
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: min(440px, 92vw);
+  max-height: 82vh;
+  overflow-y: auto;
+  pointer-events: auto;
+  z-index: 28;
+  background: var(--lf-glass-solid);
+  border: 1px solid var(--lf-cyan);
+  box-shadow: 0 18px 60px rgba(0, 0, 0, 0.72);
+}
+
+#lunar-hud-base-overview.is-hidden {
+  display: none;
+}
+
+#lunar-hud-base-overview.is-blackout {
+  border-color: var(--lf-bad);
+  box-shadow: 0 0 28px rgba(255, 93, 92, 0.35);
+}
+
+.base-overview-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--lf-rule);
+}
+
+.base-overview-section {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(120, 220, 255, 0.14);
+}
+
+.base-hydro-columns {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px 12px;
+  margin: 8px 0;
+}
+
+.base-grid-status.is-blackout {
+  background: rgba(255, 93, 92, 0.22);
+  border-color: var(--lf-bad);
+  color: var(--lf-bad);
+}

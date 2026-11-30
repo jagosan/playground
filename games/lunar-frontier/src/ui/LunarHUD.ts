@@ -244,6 +244,148 @@ export const HUD_LANDMARK_DISMISS_MS = 4500;
 /** |climbRate| at or below this reads as the mechanical hold (`HOLD`). */
 export const HUD_CLIMB_HOLD_EPS = 0.05;
 
+// -- Spec 39 Phase 5: Colony Base Overview HUD Management Card ----------------
+
+/**
+ * Spec 39 §3 Phase 5 — Base Management Card (`#lunar-hud-base-overview`),
+ * toggled via `[B]` or a base terminal interaction. Displays:
+ *  - Power Grid status (P_gen, P_load, Battery % with time-to-empty estimation)
+ *  - Water buffer levels and daily consumption rates
+ *  - Hydroponic growth progress bars (primary cycle + 4 bioreactor columns)
+ */
+export const HUD_BASE_OVERVIEW_ID = 'lunar-hud-base-overview';
+/** Alias for {@link HUD_BASE_OVERVIEW_ID}. */
+export const HUD_BASE_ID = HUD_BASE_OVERVIEW_ID;
+
+/** Canonical Tier 1 hydroponic bioreactor column count (Spec 39 §2.3). */
+export const HUD_BASE_HYDROPONIC_COLUMNS = 4;
+/** Default purified water reservoir capacity (L, Spec 39 §3 Phase 2). */
+export const HUD_BASE_DEFAULT_WATER_CAPACITY_L = 1000;
+/** Default hydroponic vat local nutrient buffer capacity (L, Spec 39 §2.3). */
+export const HUD_BASE_DEFAULT_BUFFER_CAPACITY_L = 50;
+/** Default battery vault capacity for 2 modular cells (2 × 250 kWh). */
+export const HUD_BASE_DEFAULT_BATTERY_CAPACITY_KWH = 500;
+/** Purified water consumption per active hydroponic column (L/h, Spec 39 §2.3). */
+export const HUD_BASE_WATER_L_PER_H_PER_COLUMN = 0.5;
+/** Hours per standard 24-hour day for daily water consumption rate. */
+export const HUD_BASE_HOURS_PER_DAY = 24;
+
+/**
+ * Spec 39 Phase 5 — Base Overview telemetry snapshot handed to
+ * {@link LunarHUD.updateBaseOverview}. Declared with zero runtime imports so
+ * the HUD maintains its headless contract.
+ */
+export interface HudBaseOverviewTelemetry {
+  /** Instantaneous solar electrical generation P_gen (kW). */
+  pGenKw: number;
+  /** Aggregate colony electrical load P_load (kW). */
+  pLoadKw: number;
+  /** Battery state of charge (0..100 %). */
+  batteryPercent: number;
+  /** Stored energy in the Tier 2 molten-salt battery vault (kWh). */
+  storedEnergyKwh?: number;
+  /** Total battery capacity E_cap (kWh, default 500 kWh). */
+  capacityKwh?: number;
+  /**
+   * Optional explicit time-to-empty estimation in hours (`null` / `Infinity`
+   * when charging or balanced). When omitted, computed automatically from
+   * `storedEnergyKwh` (or `batteryPercent / 100 * capacityKwh`) divided by
+   * `pLoadKw - pGenKw`.
+   */
+  timeToEmptyHours?: number | null;
+  /** Emergency blackout flag (vault empty while P_load > P_gen). */
+  isBlackout?: boolean;
+  /** Number of installed dual-axis sun-tracking solar arrays. */
+  arraysInstalled?: number;
+  /** Number of installed 250 kWh battery cells. */
+  batteryCells?: number;
+
+  /** Purified water output reservoir level (L, 0..1000). */
+  waterReservoirL: number;
+  /** Purified water output reservoir capacity (L, default 1000). */
+  waterReservoirCapacityL?: number;
+  /** Hydroponic vat local nutrient water buffer level (L, 0..50). */
+  waterBufferL?: number;
+  /** Hydroponic vat local nutrient water buffer capacity (L, default 50). */
+  waterBufferCapacityL?: number;
+  /**
+   * Daily water consumption rate (L/day). When omitted, computed from
+   * `activeColumnCount` (default 4) × 0.5 L/h × 24 h = 48.0 L/day.
+   */
+  dailyWaterConsumptionL?: number;
+  /** Bottled 8 kg LOX cylinders ready for export (optional). */
+  loxCylindersBottled?: number;
+
+  /** Primary / aggregate hydroponic growth cycle progress (0..100 %). */
+  hydroponicGrowthPercent: number;
+  /**
+   * Optional per-column growth progress bars (0..100 % for each column).
+   * When omitted, active columns mirror `hydroponicGrowthPercent` and
+   * inactive columns read 0 %.
+   */
+  columnGrowthPercents?: readonly number[];
+  /** Active cultivation columns (0..4, default 4). */
+  activeColumnCount?: number;
+  /** Synthetic food packs currently in the colony pantry crate. */
+  foodPackCount?: number;
+  /** Colony pantry crate capacity (default 64). */
+  pantryCapacity?: number;
+  /** Operational phase label ('growing' | 'starved_water' | 'unpowered' | 'pantry_full' | 'idle'). */
+  hydroponicsPhase?: string;
+}
+
+/**
+ * Pure time-to-empty estimator (hours, Spec 39 Phase 5):
+ *  - When net drain `P_load - P_gen > 0` and `storedEnergyKwh > 0`, returns
+ *    `storedEnergyKwh / (P_load - P_gen)` hours.
+ *  - When `storedEnergyKwh <= 0` while `P_load > P_gen`, returns `0`.
+ *  - When `P_gen >= P_load` (battery charging or stable), returns `null`.
+ */
+export function computeBatteryTimeToEmptyHours(
+  pGenKw: number,
+  pLoadKw: number,
+  storedEnergyKwh: number,
+): number | null {
+  const gen = Number.isFinite(pGenKw) ? Math.max(0, pGenKw) : 0;
+  const load = Number.isFinite(pLoadKw) ? Math.max(0, pLoadKw) : 0;
+  const energy = Number.isFinite(storedEnergyKwh) ? Math.max(0, storedEnergyKwh) : 0;
+  const netDrainKw = load - gen;
+  if (netDrainKw <= 1e-9) return null;
+  if (energy <= 1e-9) return 0;
+  return energy / netDrainKw;
+}
+
+/**
+ * Format a battery time-to-empty estimate (hours) for the Base Overview Card:
+ *  - `0` -> `'0.0h (EMPTY)'`
+ *  - Finite `> 0` -> `'25.0h'`
+ *  - `null` / `Infinity` -> `'∞ (CHARGING)'` when `netKw > 0`, else `'∞ (STABLE)'`
+ */
+export function formatTimeToEmpty(
+  hours: number | null | undefined,
+  netKw?: number,
+): string {
+  if (hours !== null && hours !== undefined && Number.isFinite(hours)) {
+    if (hours <= 0) return '0.0h (EMPTY)';
+    return `${hours.toFixed(1)}h`;
+  }
+  const net = typeof netKw === 'number' && Number.isFinite(netKw) ? netKw : 0;
+  return net > 1e-6 ? '∞ (CHARGING)' : '∞ (STABLE)';
+}
+
+/**
+ * Compute daily purified-water consumption rate (L/day, Spec 39 §2.3 / Phase 5):
+ * `activeColumns * 0.5 L/h * 24 h/day` (+ any extra hourly electrolysis/process draw).
+ */
+export function computeDailyWaterConsumptionL(
+  activeColumns: number = HUD_BASE_HYDROPONIC_COLUMNS,
+  extraHourlyL = 0,
+): number {
+  const cols = Number.isFinite(activeColumns) ? Math.max(0, activeColumns) : 0;
+  const extra = Number.isFinite(extraHourlyL) ? Math.max(0, extraHourlyL) : 0;
+  return (cols * HUD_BASE_WATER_L_PER_H_PER_COLUMN + extra) * HUD_BASE_HOURS_PER_DAY;
+}
+
 /**
  * Spec 29 Phase 5 — one frame of vertical-traversal telemetry handed to
  * {@link LunarHUD.setClimbingTelemetry}. Elevations are metres above the
@@ -475,6 +617,8 @@ export const HUD_PROMPT_KINDS = {
   trade: { label: 'Trade', order: 40 },
   /** Spec 21 §2.4: security terminal beside a locked vault bulkhead. */
   vault: { label: 'Interface Security Terminal', order: 25 },
+  /** Spec 39 §3 Phase 5: base overview terminal interaction. */
+  base: { label: 'Base Overview Terminal', order: 28 },
 } as const;
 
 export type HudPromptKind = keyof typeof HUD_PROMPT_KINDS;
@@ -505,6 +649,7 @@ export const HUD_GAMEPAD_GLYPHS: Readonly<Partial<Record<HudPromptKind, string>>
   mine: 'RB',
   trade: 'B',
   vault: 'X',
+  base: 'Y',
 };
 
 export interface HudPrompt {
@@ -1044,6 +1189,10 @@ export class LunarHUD {
   /** Spec 29 Phase 5 — landmark banner auto-dismiss timer. */
   private landmarkTimer: ReturnType<typeof setTimeout> | null = null;
 
+  /** Spec 39 Phase 5 — Base Overview HUD Management Card state & telemetry. */
+  private baseOverviewOpen = false;
+  private lastBaseOverviewTelemetry: HudBaseOverviewTelemetry | null = null;
+
   /** Spec 21 §2.5 — holographic topographic map overlay state. */
   private mapVisible = false;
   /** Last map frame handed to `updateMap` (harness readback). */
@@ -1101,6 +1250,7 @@ export class LunarHUD {
     this.buildHeistOverlay();
     this.buildGunnerOverlay();
     this.buildClimbOverlay();
+    this.buildBaseOverviewPanel();
     this.buildToast();
     this.buildLifeSupport();
     this.buildBuggyPanel();
@@ -1123,7 +1273,10 @@ export class LunarHUD {
       doc.addEventListener('keydown', (event) => {
         if (this.disposed) return;
         const code = (event as { code?: string } | null)?.code;
-        if (code === 'Escape' && this.tradeOpen) this.hideTradeDialog();
+        if (code === 'Escape') {
+          if (this.tradeOpen) this.hideTradeDialog();
+          if (this.baseOverviewOpen) this.hideBaseOverview();
+        }
       });
     }
   }
@@ -1160,6 +1313,8 @@ export class LunarHUD {
     this.lastHeistTelemetry = null;
     this.lastExportGunnerTelemetry = null;
     this.lastClimbingTelemetry = null;
+    this.lastBaseOverviewTelemetry = null;
+    this.baseOverviewOpen = false;
     this.gunnerRadarPips = [];
     this.tradeRows.clear();
     this.tradeOptions.clear();
@@ -2322,6 +2477,22 @@ export class LunarHUD {
       replayButton.addEventListener('click', () => this.onReplayIntro?.());
     }
     strip.appendChild(replayButton);
+
+    // Spec 39 §3 Phase 5 — clickable [BASE] toggle in the status bar (paired
+    // with the [B] keyboard hotkey and base terminal interactions).
+    const baseButton = this.make(
+      'button',
+      'lunar-hud-base-button',
+      'hud-map-button base-overview-button',
+      'base-button',
+    );
+    baseButton.textContent = '[BASE]';
+    baseButton.setAttribute('type', 'button');
+    baseButton.setAttribute('aria-label', 'Toggle base management overview card');
+    if (typeof baseButton.addEventListener === 'function') {
+      baseButton.addEventListener('click', () => this.toggleBaseOverview());
+    }
+    strip.appendChild(baseButton);
   }
 
   /**
@@ -2925,6 +3096,267 @@ export class LunarHUD {
     return this.textOf('landmark-title');
   }
 
+  // -- Spec 39 Phase 5: Colony Base Overview HUD Management Card --------------
+
+  /** Reveal the Base Management Card (`#lunar-hud-base-overview`). */
+  showBaseOverview(): void {
+    if (this.disposed) return;
+    this.baseOverviewOpen = true;
+    this.setClass('base-overview-panel', 'is-hidden', false);
+    this.els.get('base-overview-panel')?.setAttribute('data-open', '1');
+  }
+
+  /** Hide the Base Management Card (`#lunar-hud-base-overview`). */
+  hideBaseOverview(): void {
+    if (this.disposed) return;
+    this.baseOverviewOpen = false;
+    this.setClass('base-overview-panel', 'is-hidden', true);
+    this.els.get('base-overview-panel')?.setAttribute('data-open', '0');
+  }
+
+  /** Toggle the Base Management Card via `[B]` or base terminal; returns new state. */
+  toggleBaseOverview(): boolean {
+    if (this.disposed) return false;
+    if (this.baseOverviewOpen) this.hideBaseOverview();
+    else this.showBaseOverview();
+    return this.baseOverviewOpen;
+  }
+
+  /** Explicitly set the Base Management Card visibility. */
+  setBaseOverviewVisible(visible: boolean): void {
+    if (visible) this.showBaseOverview();
+    else this.hideBaseOverview();
+  }
+
+  /** True while the Base Management Card is visible on screen. */
+  isBaseOverviewVisible(): boolean {
+    return this.baseOverviewOpen && !this.disposed;
+  }
+
+  /** Alias for {@link isBaseOverviewVisible} (matches `isTradeDialogOpen`). */
+  isBaseOverviewOpen(): boolean {
+    return this.isBaseOverviewVisible();
+  }
+
+  /**
+   * Open the Base Management Card via a physical base terminal interaction
+   * (Spec 39 §3 Phase 5). Returns `true` when the card is now open.
+   */
+  openBaseTerminal(): boolean {
+    if (this.disposed) return false;
+    this.showBaseOverview();
+    return this.baseOverviewOpen;
+  }
+
+  /**
+   * Route a keyboard event code to the Base Management Card (`[B]` toggles,
+   * `[Escape]` dismisses when open). Returns `true` when consumed.
+   */
+  handleBaseOverviewKey(code: string, phase: 'down' | 'up' = 'down'): boolean {
+    if (this.disposed || phase !== 'down') return false;
+    if (code === 'KeyB' || code === 'b' || code === 'B') {
+      this.toggleBaseOverview();
+      return true;
+    }
+    if (code === 'Escape' && this.baseOverviewOpen) {
+      this.hideBaseOverview();
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * Paint the Base Management Card (`#lunar-hud-base-overview`, Spec 39 §3 Phase 5):
+   *  1. Power Grid status: P_gen (kW), P_load (kW), Net power bus, Battery SOC %,
+   *     and time-to-empty estimation (`computeBatteryTimeToEmptyHours`).
+   *  2. Water buffer levels (purified water reservoir L + hydroponic vat buffer L)
+   *     and daily consumption rate (`L/day`).
+   *  3. Hydroponic growth progress bars (primary algae cycle bar + 4 individual
+   *     bioreactor column bars + pantry ration count).
+   *
+   * Passing `null` clears telemetry and retracts the card. Every value mirrors
+   * into `data-*` attributes on `#lunar-hud-base-overview` for headless assertions.
+   */
+  updateBaseOverview(telemetry: HudBaseOverviewTelemetry | null): void {
+    if (this.disposed) return;
+    this.lastBaseOverviewTelemetry = telemetry;
+
+    const panel = this.els.get('base-overview-panel');
+    if (panel === undefined) return;
+
+    if (telemetry === null) {
+      this.hideBaseOverview();
+      panel.setAttribute('data-p-gen', '');
+      panel.setAttribute('data-p-load', '');
+      panel.setAttribute('data-net-kw', '');
+      panel.setAttribute('data-battery-pct', '');
+      panel.setAttribute('data-tte-hours', '');
+      panel.setAttribute('data-blackout', '0');
+      panel.setAttribute('data-water-reservoir-l', '');
+      panel.setAttribute('data-water-buffer-l', '');
+      panel.setAttribute('data-water-daily-l', '');
+      panel.setAttribute('data-hydro-growth-pct', '');
+      panel.setAttribute('data-food-packs', '');
+      return;
+    }
+
+    const fin = (v: number | undefined | null, fallback = 0): number =>
+      typeof v === 'number' && Number.isFinite(v) ? v : fallback;
+
+    // -- 1. Power Grid Status (P_gen, P_load, Battery % + Time-to-Empty) ------
+    const pGen = Math.max(0, fin(telemetry.pGenKw, 0));
+    const pLoad = Math.max(0, fin(telemetry.pLoadKw, 0));
+    const netKw = pGen - pLoad;
+    const batteryPct = clamp(fin(telemetry.batteryPercent, 0), 0, 100);
+    const capacityKwh = Math.max(
+      0,
+      fin(telemetry.capacityKwh, HUD_BASE_DEFAULT_BATTERY_CAPACITY_KWH),
+    );
+    const storedEnergyKwh =
+      telemetry.storedEnergyKwh !== undefined && Number.isFinite(telemetry.storedEnergyKwh)
+        ? Math.max(0, telemetry.storedEnergyKwh)
+        : (batteryPct / 100) * capacityKwh;
+
+    const tteHours =
+      telemetry.timeToEmptyHours !== undefined
+        ? telemetry.timeToEmptyHours
+        : computeBatteryTimeToEmptyHours(pGen, pLoad, storedEnergyKwh);
+
+    const isBlackout =
+      telemetry.isBlackout === true || (batteryPct <= 0.001 && pLoad > pGen + 1e-6);
+
+    this.setText('base-p-gen-value', `${num(pGen, 1)} kW`);
+    this.setText('base-p-load-value', `${num(pLoad, 1)} kW`);
+    const netSign = netKw >= 0 ? '+' : '−';
+    this.setText('base-net-power-value', `${netSign}${num(Math.abs(netKw), 1)} kW`);
+    this.setText('base-battery-value', pct(batteryPct));
+    this.setBar('base-battery-bar', batteryPct, severityBar(batteryPct));
+
+    const tteText = isBlackout ? '0.0h (BLACKOUT)' : formatTimeToEmpty(tteHours, netKw);
+    this.setText('base-tte-value', tteText);
+
+    const gridStatusText = isBlackout
+      ? 'EMERGENCY BLACKOUT'
+      : netKw > 1e-3
+        ? 'GRID CHARGING'
+        : netKw < -1e-3
+          ? 'BATTERY DISCHARGING'
+          : 'GRID BALANCED';
+    this.setText('base-grid-status', gridStatusText);
+    this.setClass('base-grid-status', 'is-blackout', isBlackout);
+    this.setClass('base-grid-status', 'is-critical', isBlackout);
+    this.setClass('base-overview-panel', 'is-blackout', isBlackout);
+
+    // -- 2. Water Buffer Levels & Daily Consumption Rates ---------------------
+    const resCapL = Math.max(
+      1,
+      fin(telemetry.waterReservoirCapacityL, HUD_BASE_DEFAULT_WATER_CAPACITY_L),
+    );
+    const resL = clamp(fin(telemetry.waterReservoirL, 0), 0, resCapL);
+    const resPct = (resL / resCapL) * 100;
+    this.setText('base-water-reservoir-value', `${num(resL, 1)} / ${num(resCapL, 0)} L`);
+    this.setBar('base-water-reservoir-bar', resPct, severityBar(resPct));
+
+    const bufCapL = Math.max(
+      1,
+      fin(telemetry.waterBufferCapacityL, HUD_BASE_DEFAULT_BUFFER_CAPACITY_L),
+    );
+    const bufL =
+      telemetry.waterBufferL !== undefined && Number.isFinite(telemetry.waterBufferL)
+        ? clamp(telemetry.waterBufferL, 0, bufCapL)
+        : clamp(resL, 0, bufCapL);
+    const bufPct = (bufL / bufCapL) * 100;
+    this.setText('base-water-buffer-value', `${num(bufL, 1)} / ${num(bufCapL, 0)} L`);
+    this.setBar('base-water-buffer-bar', bufPct, severityBar(bufPct));
+
+    const activeCols = clamp(
+      Math.round(fin(telemetry.activeColumnCount, HUD_BASE_HYDROPONIC_COLUMNS)),
+      0,
+      HUD_BASE_HYDROPONIC_COLUMNS,
+    );
+    const dailyWaterL =
+      telemetry.dailyWaterConsumptionL !== undefined &&
+      Number.isFinite(telemetry.dailyWaterConsumptionL)
+        ? Math.max(0, telemetry.dailyWaterConsumptionL)
+        : computeDailyWaterConsumptionL(activeCols);
+    this.setText('base-water-consumption-value', `${num(dailyWaterL, 1)} L/day`);
+
+    // -- 3. Hydroponic Growth Progress Bars & Pantry Rations ------------------
+    const growthPct = clamp(fin(telemetry.hydroponicGrowthPercent, 0), 0, 100);
+    this.setText('base-hydro-growth-value', pct(growthPct));
+    this.setBar(
+      'base-hydro-growth-bar',
+      growthPct,
+      growthPct >= 100 ? 'is-full' : '',
+    );
+
+    const colPercents = telemetry.columnGrowthPercents;
+    for (let i = 0; i < HUD_BASE_HYDROPONIC_COLUMNS; i++) {
+      const colRaw =
+        colPercents !== undefined && i < colPercents.length
+          ? colPercents[i]
+          : i < activeCols
+            ? growthPct
+            : 0;
+      const colPct = clamp(fin(colRaw, 0), 0, 100);
+      this.setText(`base-hydro-col-${i}-value`, pct(colPct));
+      this.setBar(
+        `base-hydro-col-${i}-bar`,
+        colPct,
+        colPct >= 100 ? 'is-full' : '',
+      );
+      const colFill = this.els.get(`base-hydro-col-${i}-bar-fill`);
+      colFill?.setAttribute('data-growth-pct', colPct.toFixed(1));
+    }
+
+    const foodPacks = Math.max(0, Math.round(fin(telemetry.foodPackCount, 0)));
+    const pantryCap = Math.max(1, Math.round(fin(telemetry.pantryCapacity, 64)));
+    this.setText('base-food-packs-value', `${num(foodPacks, 0)} / ${num(pantryCap, 0)} packs`);
+
+    const phase = String(telemetry.hydroponicsPhase ?? (isBlackout ? 'unpowered' : 'growing'));
+    const statusLabel =
+      phase === 'starved_water'
+        ? 'STARVED (NO WATER)'
+        : phase === 'unpowered'
+          ? 'UNPOWERED (BLACKOUT)'
+          : phase === 'pantry_full'
+            ? 'PANTRY FULL'
+            : phase === 'idle'
+              ? 'BIOREACTORS IDLE'
+              : 'CULTIVATING SPIRULINA';
+    this.setText('base-hydro-status', statusLabel);
+
+    // -- Mirror authoritative telemetry into data-* attributes ----------------
+    panel.setAttribute('data-p-gen', pGen.toFixed(1));
+    panel.setAttribute('data-p-load', pLoad.toFixed(1));
+    panel.setAttribute('data-net-kw', netKw.toFixed(1));
+    panel.setAttribute('data-battery-pct', Math.round(batteryPct).toString());
+    panel.setAttribute(
+      'data-tte-hours',
+      isBlackout
+        ? '0.0'
+        : tteHours !== null && tteHours !== undefined && Number.isFinite(tteHours)
+          ? tteHours.toFixed(1)
+          : 'INF',
+    );
+    panel.setAttribute('data-blackout', isBlackout ? '1' : '0');
+    panel.setAttribute('data-water-reservoir-l', resL.toFixed(1));
+    panel.setAttribute('data-water-buffer-l', bufL.toFixed(1));
+    panel.setAttribute('data-water-daily-l', dailyWaterL.toFixed(1));
+    panel.setAttribute('data-hydro-growth-pct', Math.round(growthPct).toString());
+    panel.setAttribute('data-food-packs', String(foodPacks));
+  }
+
+  /** Alias for {@link updateBaseOverview}. */
+  updateBaseOverviewTelemetry(telemetry: HudBaseOverviewTelemetry | null): void {
+    this.updateBaseOverview(telemetry);
+  }
+
+  /** Last Base Overview telemetry snapshot handed to {@link updateBaseOverview}. */
+  getBaseOverviewTelemetry(): HudBaseOverviewTelemetry | null {
+    return this.lastBaseOverviewTelemetry;
+  }
+
   // -- Spec 27 §3.5.1: Gauss Needle gunner fire-control overlay ------------------
 
   /**
@@ -3340,6 +3772,148 @@ export class LunarHUD {
     sub.textContent = 'X-CORP TRANSMISSION RELAY 04';
     banner.appendChild(sub);
     this.root.appendChild(banner);
+  }
+
+  /**
+   * Spec 39 §3 Phase 5 — Base Overview HUD Management Card
+   * (`#lunar-hud-base-overview`), toggled via `[B]`, the status-strip `[BASE]`
+   * button, or a base terminal interaction.
+   */
+  private buildBaseOverviewPanel(): void {
+    const panel = this.make(
+      'section',
+      HUD_BASE_OVERVIEW_ID,
+      'hud-panel base-overview-panel is-hidden',
+      'base-overview-panel',
+    );
+    panel.setAttribute('data-open', '0');
+    panel.setAttribute('data-p-gen', '0.0');
+    panel.setAttribute('data-p-load', '0.0');
+    panel.setAttribute('data-net-kw', '0.0');
+    panel.setAttribute('data-battery-pct', '100');
+    panel.setAttribute('data-tte-hours', 'INF');
+    panel.setAttribute('data-blackout', '0');
+    panel.setAttribute('data-water-reservoir-l', '0.0');
+    panel.setAttribute('data-water-buffer-l', '50.0');
+    panel.setAttribute('data-water-daily-l', '48.0');
+    panel.setAttribute('data-hydro-growth-pct', '0');
+    panel.setAttribute('data-food-packs', '0');
+
+    const headRow = this.make('div', 'lunar-hud-base-head', 'base-overview-head');
+    const heading = this.heading('COLONY BASE OVERVIEW [B]');
+    headRow.appendChild(heading);
+    const closeBtn = this.make(
+      'button',
+      'lunar-hud-base-close',
+      'trade-close base-overview-close',
+      'base-close',
+    );
+    closeBtn.textContent = '✕';
+    closeBtn.setAttribute('type', 'button');
+    closeBtn.setAttribute('aria-label', 'Close base overview card');
+    if (typeof closeBtn.addEventListener === 'function') {
+      closeBtn.addEventListener('click', () => this.hideBaseOverview());
+    }
+    headRow.appendChild(closeBtn);
+    panel.appendChild(headRow);
+
+    // -- 1. Power Grid section ------------------------------------------------
+    const powerSection = this.make(
+      'div',
+      'lunar-hud-base-power-section',
+      'base-overview-section',
+      'base-power-section',
+    );
+    powerSection.appendChild(this.heading('POWER GRID & MOLTEN-SALT STORAGE'));
+    powerSection.appendChild(this.labeledField('base-p-gen', 'P_GEN (SOLAR)', '0.0 kW'));
+    powerSection.appendChild(this.labeledField('base-p-load', 'P_LOAD (DEMAND)', '0.0 kW'));
+    powerSection.appendChild(this.labeledField('base-net-power', 'NET BUS', '+0.0 kW'));
+    powerSection.appendChild(this.labeledField('base-battery', 'BATTERY SOC', '100%'));
+    powerSection.appendChild(this.bar('base-battery-bar'));
+    powerSection.appendChild(this.labeledField('base-tte', 'TIME TO EMPTY', '∞ (STABLE)'));
+    const gridStatus = this.make(
+      'div',
+      'hud-base-grid-status',
+      'hud-chip base-grid-status',
+      'base-grid-status',
+    );
+    gridStatus.textContent = 'GRID BALANCED';
+    powerSection.appendChild(gridStatus);
+    panel.appendChild(powerSection);
+
+    // -- 2. Water Refining & Buffer section -----------------------------------
+    const waterSection = this.make(
+      'div',
+      'lunar-hud-base-water-section',
+      'base-overview-section',
+      'base-water-section',
+    );
+    waterSection.appendChild(this.heading('WATER REFINING & BUFFERS'));
+    waterSection.appendChild(
+      this.labeledField('base-water-reservoir', 'WATER RESERVOIR', '0.0 / 1,000 L'),
+    );
+    waterSection.appendChild(this.bar('base-water-reservoir-bar'));
+    waterSection.appendChild(
+      this.labeledField('base-water-buffer', 'VAT WATER BUFFER', '50.0 / 50 L'),
+    );
+    waterSection.appendChild(this.bar('base-water-buffer-bar'));
+    waterSection.appendChild(
+      this.labeledField('base-water-consumption', 'DAILY CONSUMPTION', '48.0 L/day'),
+    );
+    panel.appendChild(waterSection);
+
+    // -- 3. Hydroponic Bioreactors section ------------------------------------
+    const hydroSection = this.make(
+      'div',
+      'lunar-hud-base-hydro-section',
+      'base-overview-section',
+      'base-hydro-section',
+    );
+    hydroSection.appendChild(this.heading('HYDROPONIC ALGAE BIOREACTORS'));
+    hydroSection.appendChild(this.labeledField('base-hydro-growth', 'ALGAE CYCLE', '0%'));
+    const cycleBar = this.bar('base-hydro-growth-bar');
+    const cycleFill = this.els.get('base-hydro-growth-bar-fill');
+    if (cycleFill !== undefined) cycleFill.style.width = '0.0%';
+    hydroSection.appendChild(cycleBar);
+
+    const colsGrid = this.make(
+      'div',
+      'lunar-hud-base-hydro-columns',
+      'base-hydro-columns',
+      'base-hydro-columns',
+    );
+    for (let i = 0; i < HUD_BASE_HYDROPONIC_COLUMNS; i++) {
+      const colWrap = this.make(
+        'div',
+        `lunar-hud-base-hydro-col-wrap-${i}`,
+        'base-hydro-col-row',
+      );
+      colWrap.appendChild(this.labeledField(`base-hydro-col-${i}`, `VAT COL ${i + 1}`, '0%'));
+      const colBar = this.bar(`base-hydro-col-${i}-bar`);
+      const colFill = this.els.get(`base-hydro-col-${i}-bar-fill`);
+      if (colFill !== undefined) {
+        colFill.style.width = '0.0%';
+        colFill.setAttribute('data-growth-pct', '0.0');
+      }
+      colWrap.appendChild(colBar);
+      colsGrid.appendChild(colWrap);
+    }
+    hydroSection.appendChild(colsGrid);
+
+    hydroSection.appendChild(
+      this.labeledField('base-food-packs', 'PANTRY RATIONS', '0 / 64 packs'),
+    );
+    const hydroStatus = this.make(
+      'div',
+      'hud-base-hydro-status',
+      'hud-chip base-hydro-status',
+      'base-hydro-status',
+    );
+    hydroStatus.textContent = 'CULTIVATING SPIRULINA';
+    hydroSection.appendChild(hydroStatus);
+    panel.appendChild(hydroSection);
+
+    this.root.appendChild(panel);
   }
 
   /**

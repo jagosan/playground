@@ -592,6 +592,8 @@ export const ACTION_KEYS: Readonly<Record<string, string>> = {
   KeyX: 'mine',
   KeyC: 'claim',
   KeyT: 'trade',
+  // Spec 39 Phase 5: `[B]` toggles the Base Overview HUD Management Card.
+  KeyB: 'base',
   // Spec 37 Phase 4: `[G]` raises/lowers the holographic garage terminal.
   KeyG: 'garage',
   // Spec 17 Phase 4: environment toggle — Earth Proving Grounds ⇄ Lunar.
@@ -2928,6 +2930,7 @@ export class ClientApp {
           return true;
         }
         if (tradeOpen) this.hud?.hideTradeDialog();
+        else if (this.hud?.isBaseOverviewVisible() ?? false) this.hud?.hideBaseOverview();
         // Spec 21 §2.5: Escape dismisses the tactical map first.
         else if (this.hud?.isMapVisible() ?? false) this.hud?.hideMap();
         else this.hud?.clearPrompts();
@@ -3926,8 +3929,12 @@ export class ClientApp {
       case 'garage':
         this.toggleGarageTerminal();
         break;
+      case 'base':
+        this.toggleBaseOverview();
+        break;
       case 'close-ui':
         this.hud?.hideTradeDialog();
+        this.hud?.hideBaseOverview();
         break;
       default:
         break;
@@ -4504,6 +4511,81 @@ export class ClientApp {
       }
     }
     return open;
+  }
+
+  /**
+   * Spec 39 §3 Phase 5 — `[B]` or base terminal: toggle the Colony Base
+   * Overview HUD Management Card and refresh its live telemetry from the
+   * world's power grid, water purifier, and hydroponics bioreactors.
+   */
+  toggleBaseOverview(): boolean {
+    if (this.disposed || this.hud === null) return false;
+    const open = this.hud.toggleBaseOverview();
+    if (open) this.refreshBaseOverviewHud();
+    return open;
+  }
+
+  /**
+   * Open the Base Overview HUD Management Card via a base terminal interaction
+   * (Spec 39 §3 Phase 5).
+   */
+  openBaseTerminal(): boolean {
+    if (this.disposed || this.hud === null) return false;
+    const open = this.hud.openBaseTerminal();
+    if (open) this.refreshBaseOverviewHud();
+    return open;
+  }
+
+  /** True while the Base Overview HUD Management Card is visible. */
+  isBaseOverviewVisible(): boolean {
+    return this.hud?.isBaseOverviewVisible() ?? false;
+  }
+
+  /**
+   * Push live Spec 39 colony life-support telemetry (`BasePowerGrid`,
+   * `WaterPurifier`, `LifeSupportHydroponics`) into the HUD Base Overview card.
+   */
+  refreshBaseOverviewHud(): void {
+    if (this.disposed || this.hud === null) return;
+    const grid = this.world.getPowerGrid();
+    const purifier = this.world.getWaterPurifier();
+    const hydro = this.world.getHydroponics();
+    const flow = grid?.peekFlow();
+    const hydroFlow = hydro?.peekFlow();
+    const hydroState = hydro?.getState();
+    const pGenKw = flow?.pGenKw ?? 0;
+    const pLoadKw = flow?.pLoadKw ?? (hydroFlow?.powerDrawKw ?? 0);
+    const batteryPercent = flow?.socPercent ?? 100;
+    const storedEnergyKwh = flow?.storedEnergyKwh ?? 500;
+    const capacityKwh = flow?.capacityKwh ?? 500;
+    const isBlackout = flow?.isBlackout ?? false;
+    const waterReservoirL = purifier?.getWaterReservoirL() ?? 0;
+    const waterReservoirCapacityL = purifier?.getWaterReservoirCapacityL() ?? 1000;
+    const waterBufferL = hydro?.getWaterBufferL() ?? 50;
+    const waterBufferCapacityL = hydro?.getWaterBufferCapacityL() ?? 50;
+    const activeColumnCount = hydroState?.activeColumnCount ?? 4;
+    const hydroponicGrowthPercent = hydro?.getGrowthProgressPercent() ?? 0;
+    const foodPackCount = hydro?.getFoodPackCount() ?? 0;
+    const pantryCapacity = hydro?.getPantryCapacity() ?? 64;
+    const hydroponicsPhase = hydro?.getPhase() ?? (isBlackout ? 'unpowered' : 'growing');
+
+    this.hud.updateBaseOverview({
+      pGenKw,
+      pLoadKw,
+      batteryPercent,
+      storedEnergyKwh,
+      capacityKwh,
+      isBlackout,
+      waterReservoirL,
+      waterReservoirCapacityL,
+      waterBufferL,
+      waterBufferCapacityL,
+      activeColumnCount,
+      hydroponicGrowthPercent,
+      foodPackCount,
+      pantryCapacity,
+      hydroponicsPhase,
+    });
   }
 
   /** Order form submit (HUD `onTrade`) → `TRADE` frame + instant feedback. */

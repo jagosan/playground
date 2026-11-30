@@ -321,6 +321,70 @@ const RCS_THRUST_RUMBLE_PEAK = 0.09;
 /** Noise buffer length baked once per context (seconds). */
 const NOISE_BUFFER_SECONDS = 2;
 
+// -- Spec 39 Phase 5: Colony Base Infrastructure Audio Ambience ---------------
+
+/**
+ * Tier 1 Hydro-Pump Hum & Bubbling Water Filtration (Spec 39 §3 Phase 5):
+ *  - Circulation pump fundamental at 72 Hz + soft 144 Hz harmonic through a
+ *    220 Hz low-pass filter.
+ *  - Bubbling water filtration: band-passed noise centered at 680 Hz (Q = 4.5)
+ *    modulated by a 3.2 Hz LFO + discrete pitch-chirped percolation droplets
+ *    (420 Hz → 960 Hz).
+ */
+export const HYDRO_PUMP_HUM_HZ = 72;
+export const HYDRO_PUMP_HARMONIC_HZ = 144;
+export const HYDRO_BUBBLE_FILTER_HZ = 680;
+export const HYDRO_BUBBLE_FILTER_Q = 4.5;
+export const HYDRO_BUBBLE_LFO_HZ = 3.2;
+export const HYDRO_TIER1_ELEVATION_M = -15.0;
+export const HYDRO_AUDIBLE_RADIUS_M = 20.0;
+const HYDRO_PUMP_BASE_LEVEL = 0.14;
+const HYDRO_BUBBLE_BASE_LEVEL = 0.09;
+
+/**
+ * Tier 2 High-Voltage Inverter Whine (Spec 39 §3 Phase 5):
+ *  - 60 Hz AC fundamental paired with a 120 Hz magnetostriction inverter
+ *    harmonic whine near the subterranean molten-salt battery vaults (Z = -45 m).
+ */
+export const INVERTER_FUNDAMENTAL_HZ = 60;
+export const INVERTER_HARMONIC_HZ = 120;
+export const INVERTER_VAULT_ELEVATION_M = -45.0;
+export const INVERTER_AUDIBLE_RADIUS_M = 25.0;
+const INVERTER_WHINE_BASE_LEVEL = 0.13;
+const INVERTER_RIPPLE_LFO_HZ = 1.8;
+
+/**
+ * Surface Solar Servo Motor Rotation Clicks (Spec 39 §3 Phase 5):
+ *  - Crisp stepper-motor ratchet click (1,450 Hz → 820 Hz square transient +
+ *    2.8 kHz high-passed tick) layered with a 310 Hz → 360 Hz actuator gear
+ *    micro-step when dual-axis tracking solar arrays adjust alignment.
+ */
+export const SOLAR_SERVO_CLICK_HZ = 1450;
+export const SOLAR_SERVO_WHIRR_HZ = 310;
+export const SOLAR_SERVO_MIN_STEP_RAD = 0.002;
+
+/** Parameters handed to {@link LunarAudioSystem.updateBaseAmbience}. */
+export interface BaseAmbienceUpdateParams {
+  /** Player vertical elevation Z in world meters (0 = surface, -15 = Tier 1, -45 = Tier 2). */
+  playerElevationM?: number;
+  /** Optional planar distance from the base core shaft (m, default 0). */
+  radialDistanceM?: number;
+  /** Explicit Tier 1 hydro-pump intensity override (0..1). */
+  hydroPumpIntensity?: number;
+  /** Whether Tier 1 hydroponics / water filtration is powered and active (default true). */
+  hydroActive?: boolean;
+  /** Normalized bubble aeration rate factor (default 1.0). */
+  bubbleRateFactor?: number;
+  /** Explicit Tier 2 battery-vault inverter whine intensity override (0..1). */
+  inverterIntensity?: number;
+  /** Whether the Tier 2 battery vault inverter is online (not in blackout, default true). */
+  inverterActive?: boolean;
+  /** Electrical load / charge transfer ratio (0..1, default 0.5). */
+  inverterLoadRatio?: number;
+  /** Solar array angular adjustment this step (radians; fires servo click when ≥ SOLAR_SERVO_MIN_STEP_RAD). */
+  solarSlewDeltaRad?: number;
+}
+
 // ---------------------------------------------------------------------------
 // Structural Web Audio surface
 // ---------------------------------------------------------------------------
@@ -588,6 +652,33 @@ export class LunarAudioSystem {
   /** Last flyby record (null before the first pass). */
   private lastFlyby: MaglevFlybyRecord | null = null;
 
+  // -- Spec 39 Phase 5: Base Overview & Subterranean Audio Ambience ------------
+  /** Tier 1 gentle hydro-pump hum & bubbling water filtration nodes. */
+  private hydroPumpOsc: Oscillatorish | null = null;
+  private hydroPumpHarmonicOsc: Oscillatorish | null = null;
+  private hydroPumpFilter: Filterish | null = null;
+  private hydroPumpGain: Gainish | null = null;
+  private hydroBubbleSource: BufferSourceish | null = null;
+  private hydroBubbleFilter: Filterish | null = null;
+  private hydroBubbleLfo: Oscillatorish | null = null;
+  private hydroBubbleGain: Gainish | null = null;
+  private hydroPumpLevel = 0;
+  private hydroBubbleRateFactor = 1.0;
+  private hydroBubbleCount = 0;
+  private lastHydroBubbleAt = Number.NEGATIVE_INFINITY;
+
+  /** Tier 2 high-voltage inverter whine (60 Hz / 120 Hz) near battery vaults. */
+  private inverterOsc60: Oscillatorish | null = null;
+  private inverterOsc120: Oscillatorish | null = null;
+  private inverterFilter: Filterish | null = null;
+  private inverterGain: Gainish | null = null;
+  private inverterWhineLevel = 0;
+  private inverterLoadRatio = 0.5;
+
+  /** Surface solar servo motor rotation clicks when arrays adjust alignment. */
+  private solarServoClickCount = 0;
+  private lastSolarServoClickAt = Number.NEGATIVE_INFINITY;
+
   private musicFilter: Filterish | null = null;
 
   /** Drive factors (0..1) written by `updateDrivingAudio` every frame. */
@@ -726,6 +817,26 @@ export class LunarAudioSystem {
     this.lastTuckExtensionLatchAt = Number.NEGATIVE_INFINITY;
     this.tuckCompressCount = 0;
     this.tuckExtensionLatchCount = 0;
+    this.hydroPumpOsc = null;
+    this.hydroPumpHarmonicOsc = null;
+    this.hydroPumpFilter = null;
+    this.hydroPumpGain = null;
+    this.hydroBubbleSource = null;
+    this.hydroBubbleFilter = null;
+    this.hydroBubbleLfo = null;
+    this.hydroBubbleGain = null;
+    this.hydroPumpLevel = 0;
+    this.hydroBubbleRateFactor = 1.0;
+    this.hydroBubbleCount = 0;
+    this.lastHydroBubbleAt = Number.NEGATIVE_INFINITY;
+    this.inverterOsc60 = null;
+    this.inverterOsc120 = null;
+    this.inverterFilter = null;
+    this.inverterGain = null;
+    this.inverterWhineLevel = 0;
+    this.inverterLoadRatio = 0.5;
+    this.solarServoClickCount = 0;
+    this.lastSolarServoClickAt = Number.NEGATIVE_INFINITY;
     this.musicFilter = null;
     this.noiseBuffer = null;
   }
@@ -2259,6 +2370,373 @@ export class LunarAudioSystem {
     void this.resumeIfSuspended();
   }
 
+  // ---------------------------------------------------------------------------
+  // Spec 39 Phase 5: Colony Base Infrastructure Audio Ambience
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Gentle hydro-pump hum (72 Hz fundamental + 144 Hz soft harmonic) and
+   * bubbling water filtration (680 Hz Q=4.5 band-passed percolation modulated
+   * by a 3.2 Hz LFO) in Tier 1 (Z = -15 m, Spec 39 §3 Phase 5).
+   *
+   * Accepts a normalized intensity `0..1` or boolean (`true` = 1, `false` = 0),
+   * plus an optional `bubbleRateFactor` scaling the filtration percolation rate.
+   * Safe before `init()` (remembered and applied when the graph builds) and
+   * after `dispose()` (silent no-op).
+   */
+  setHydroPumpAmbience(intensity: number | boolean, bubbleRateFactor = 1.0): void {
+    if (this.disposed) return;
+    const level =
+      typeof intensity === 'boolean'
+        ? intensity
+          ? 1
+          : 0
+        : clamp01(intensity);
+    const rate = Number.isFinite(bubbleRateFactor)
+      ? Math.max(0.25, Math.min(3.0, bubbleRateFactor))
+      : 1.0;
+    this.hydroPumpLevel = level;
+    this.hydroBubbleRateFactor = rate;
+    if (!this.ready()) return;
+    const t = this.ctx!.currentTime;
+    if (this.hydroBubbleFilter !== null) {
+      this.hydroBubbleFilter.frequency.setTargetAtTime(
+        HYDRO_BUBBLE_FILTER_HZ * (0.85 + 0.15 * rate),
+        t,
+        0.1,
+      );
+    }
+    if (this.hydroBubbleLfo !== null) {
+      this.hydroBubbleLfo.frequency.setTargetAtTime(
+        HYDRO_BUBBLE_LFO_HZ * rate,
+        t,
+        0.1,
+      );
+    }
+    this.applyDriveGains();
+    if (level > 0) void this.resumeIfSuspended();
+  }
+
+  /**
+   * Discrete bubbling water filtration droplet/burble cue in Tier 1: a soft
+   * upward pitch-chirped water bubble (420 Hz → 960 Hz over 65 ms) layered
+   * with a resonant 680 Hz (Q = 4.5) liquid filtration burst.
+   */
+  playHydroFiltrationBubble(intensity = 1.0): void {
+    if (!this.ready()) return;
+    const ctx = this.ctx!;
+    const t0 = ctx.currentTime + 0.004;
+    const scale = clamp01(Number.isFinite(intensity) ? intensity : 1.0);
+    if (scale <= 0) return;
+    this.lastHydroBubbleAt = t0;
+    this.hydroBubbleCount++;
+
+    // Upward pitch-chirped bubble pop (420 -> 960 Hz sine droplet).
+    const drop = ctx.createOscillator();
+    drop.type = 'sine';
+    drop.frequency.setValueAtTime(420, t0);
+    drop.frequency.exponentialRampToValueAtTime(960, t0 + 0.065);
+    const dropGain = ctx.createGain();
+    dropGain.gain.setValueAtTime(0, t0);
+    dropGain.gain.linearRampToValueAtTime(BASE_LEVEL.oneShot * 0.18 * scale, t0 + 0.008);
+    dropGain.gain.exponentialRampToValueAtTime(SILENT, t0 + 0.075);
+    drop.connect(dropGain);
+    dropGain.connect(this.sfxBus!);
+    drop.start(t0);
+    drop.stop(t0 + 0.09);
+
+    // Resonant liquid filtration burble (680 Hz bandpass, Q = 4.5).
+    const burble = this.createNoiseSource();
+    if (burble !== null) {
+      const band = ctx.createBiquadFilter();
+      band.type = 'bandpass';
+      band.frequency.setValueAtTime(HYDRO_BUBBLE_FILTER_HZ, t0);
+      band.Q.value = HYDRO_BUBBLE_FILTER_Q;
+      const burbleGain = ctx.createGain();
+      burbleGain.gain.setValueAtTime(BASE_LEVEL.oneShot * 0.12 * scale, t0);
+      burbleGain.gain.exponentialRampToValueAtTime(SILENT, t0 + 0.09);
+      burble.connect(band);
+      band.connect(burbleGain);
+      burbleGain.connect(this.sfxBus!);
+      burble.start(t0);
+      burble.stop(t0 + 0.11);
+    }
+
+    void this.resumeIfSuspended();
+  }
+
+  /** Current Tier 1 hydro-pump ambience drive level (0..1) — harness readback. */
+  getHydroPumpLevel(): number {
+    return this.disposed ? 0 : this.hydroPumpLevel;
+  }
+
+  /** True while the Tier 1 hydro-pump hum & filtration loop is active. */
+  isHydroPumpActive(): boolean {
+    return !this.disposed && this.hydroPumpLevel > 0;
+  }
+
+  /** Fundamental frequency of the Tier 1 hydro-pump hum (Hz). */
+  getHydroPumpFrequencyHz(): number {
+    if (this.hydroPumpOsc !== null && !this.disposed) {
+      return this.hydroPumpOsc.frequency.value;
+    }
+    return HYDRO_PUMP_HUM_HZ;
+  }
+
+  /** Center frequency of the Tier 1 bubbling water filtration bandpass (Hz). */
+  getHydroBubbleFilterFrequencyHz(): number {
+    if (this.hydroBubbleFilter !== null && !this.disposed) {
+      return this.hydroBubbleFilter.frequency.value;
+    }
+    return HYDRO_BUBBLE_FILTER_HZ * (0.85 + 0.15 * this.hydroBubbleRateFactor);
+  }
+
+  /** Lifetime count of discrete filtration bubble pulses fired since `init()`. */
+  getHydroBubbleCount(): number {
+    return this.hydroBubbleCount;
+  }
+
+  /** Context time of the last filtration bubble pulse (−∞ before first). */
+  getLastHydroBubbleAt(): number {
+    return this.lastHydroBubbleAt;
+  }
+
+  /**
+   * High-voltage inverter whine (60 Hz AC fundamental + 120 Hz magnetostriction
+   * transformer harmonic) near the Tier 2 subterranean molten-salt battery
+   * vaults (Z = -45 m, Spec 39 §3 Phase 5).
+   *
+   * Accepts a normalized proximity/intensity `0..1` or boolean (`true` = 1,
+   * `false` = 0), plus an optional `loadRatio` (`0..1`) that brightens the
+   * 120 Hz harmonic filter as electrical transfer increases.
+   */
+  setInverterWhine(intensity: number | boolean, loadRatio = 0.5): void {
+    if (this.disposed) return;
+    const level =
+      typeof intensity === 'boolean'
+        ? intensity
+          ? 1
+          : 0
+        : clamp01(intensity);
+    const load = clamp01(Number.isFinite(loadRatio) ? loadRatio : 0.5);
+    this.inverterWhineLevel = level;
+    this.inverterLoadRatio = load;
+    if (!this.ready()) return;
+    const t = this.ctx!.currentTime;
+    if (this.inverterOsc60 !== null) {
+      this.inverterOsc60.frequency.setValueAtTime(INVERTER_FUNDAMENTAL_HZ, t);
+    }
+    if (this.inverterOsc120 !== null) {
+      this.inverterOsc120.frequency.setValueAtTime(INVERTER_HARMONIC_HZ, t);
+      this.inverterOsc120.detune.setTargetAtTime(load * 6, t, 0.12);
+    }
+    if (this.inverterFilter !== null) {
+      this.inverterFilter.frequency.setTargetAtTime(360 + load * 360, t, 0.12);
+    }
+    this.applyDriveGains();
+    if (level > 0) void this.resumeIfSuspended();
+  }
+
+  /** Current Tier 2 battery-vault inverter whine level (0..1) — readback. */
+  getInverterWhineLevel(): number {
+    return this.disposed ? 0 : this.inverterWhineLevel;
+  }
+
+  /** True while the 60 Hz / 120 Hz battery-vault inverter whine is audible. */
+  isInverterWhineActive(): boolean {
+    return !this.disposed && this.inverterWhineLevel > 0;
+  }
+
+  /** Canonical 60 Hz / 120 Hz inverter oscillator frequencies — readback. */
+  getInverterFrequenciesHz(): { fundamentalHz: number; harmonicHz: number } {
+    return {
+      fundamentalHz:
+        this.inverterOsc60 !== null && !this.disposed
+          ? this.inverterOsc60.frequency.value
+          : INVERTER_FUNDAMENTAL_HZ,
+      harmonicHz:
+        this.inverterOsc120 !== null && !this.disposed
+          ? this.inverterOsc120.frequency.value
+          : INVERTER_HARMONIC_HZ,
+    };
+  }
+
+  /**
+   * Solar servo motor rotation click when dual-axis tracking solar arrays
+   * adjust alignment toward the sun vector (Spec 39 §3 Phase 5).
+   *
+   * Acoustic signature:
+   *  1. Stepper-ratchet pawl click: 1,450 Hz → 820 Hz square transient over
+   *     22 ms topped by a 2.8 kHz high-passed mechanical tick (18 ms).
+   *  2. Gimbal actuator micro-whirr: 310 Hz → 360 Hz triangle pulse through
+   *     a 600 Hz bandpass filter (Q = 3.0, 48 ms).
+   */
+  playSolarServoClick(angleDeltaRad = 0.02): void {
+    if (!this.ready()) return;
+    const ctx = this.ctx!;
+    const t0 = ctx.currentTime + 0.003;
+    const mag = Number.isFinite(angleDeltaRad)
+      ? Math.max(0.25, Math.min(1.0, Math.abs(angleDeltaRad) / 0.05))
+      : 0.6;
+    this.lastSolarServoClickAt = t0;
+    this.solarServoClickCount++;
+
+    // 1. Stepper ratchet click (1450 -> 820 Hz square transient).
+    const pawl = ctx.createOscillator();
+    pawl.type = 'square';
+    pawl.frequency.setValueAtTime(SOLAR_SERVO_CLICK_HZ, t0);
+    pawl.frequency.exponentialRampToValueAtTime(820, t0 + 0.022);
+    const pawlGain = ctx.createGain();
+    pawlGain.gain.setValueAtTime(0, t0);
+    pawlGain.gain.linearRampToValueAtTime(BASE_LEVEL.oneShot * 0.28 * mag, t0 + 0.002);
+    pawlGain.gain.exponentialRampToValueAtTime(SILENT, t0 + 0.028);
+    pawl.connect(pawlGain);
+    pawlGain.connect(this.sfxBus!);
+    pawl.start(t0);
+    pawl.stop(t0 + 0.035);
+
+    // High-passed mechanical tick on the pawl edge.
+    const tickSrc = this.createNoiseSource();
+    if (tickSrc !== null) {
+      const hp = ctx.createBiquadFilter();
+      hp.type = 'highpass';
+      hp.frequency.value = 2800;
+      const tickGain = ctx.createGain();
+      tickGain.gain.setValueAtTime(BASE_LEVEL.oneShot * 0.2 * mag, t0);
+      tickGain.gain.exponentialRampToValueAtTime(SILENT, t0 + 0.018);
+      tickSrc.connect(hp);
+      hp.connect(tickGain);
+      tickGain.connect(this.sfxBus!);
+      tickSrc.start(t0);
+      tickSrc.stop(t0 + 0.025);
+    }
+
+    // 2. Gimbal actuator gear micro-whirr (310 -> 360 Hz triangle).
+    const servo = ctx.createOscillator();
+    servo.type = 'triangle';
+    servo.frequency.setValueAtTime(SOLAR_SERVO_WHIRR_HZ, t0);
+    servo.frequency.linearRampToValueAtTime(360, t0 + 0.045);
+    const servoBand = ctx.createBiquadFilter();
+    servoBand.type = 'bandpass';
+    servoBand.frequency.value = 600;
+    servoBand.Q.value = 3.0;
+    const servoGain = ctx.createGain();
+    servoGain.gain.setValueAtTime(0, t0);
+    servoGain.gain.linearRampToValueAtTime(BASE_LEVEL.oneShot * 0.16 * mag, t0 + 0.005);
+    servoGain.gain.exponentialRampToValueAtTime(SILENT, t0 + 0.048);
+    servo.connect(servoBand);
+    servoBand.connect(servoGain);
+    servoGain.connect(this.sfxBus!);
+    servo.start(t0);
+    servo.stop(t0 + 0.055);
+
+    void this.resumeIfSuspended();
+  }
+
+  /**
+   * Evaluate a solar array tracking slew step (radians): fires
+   * {@link playSolarServoClick} when `|angleDeltaRad| >= SOLAR_SERVO_MIN_STEP_RAD`
+   * and stays silent once aligned. Returns `true` when a servo click fired.
+   */
+  updateSolarServoAlignment(angleDeltaRad: number): boolean {
+    if (this.disposed || !this.ready()) return false;
+    if (!Number.isFinite(angleDeltaRad) || Math.abs(angleDeltaRad) < SOLAR_SERVO_MIN_STEP_RAD) {
+      return false;
+    }
+    this.playSolarServoClick(Math.abs(angleDeltaRad));
+    return true;
+  }
+
+  /** Lifetime count of solar servo rotation clicks fired since `init()`. */
+  getSolarServoClickCount(): number {
+    return this.solarServoClickCount;
+  }
+
+  /** Context time of the last solar servo rotation click (−∞ before first). */
+  getLastSolarServoClickAt(): number {
+    return this.lastSolarServoClickAt;
+  }
+
+  /**
+   * Spatial base-ambience coordinator (Spec 39 §3 Phase 5): updates Tier 1
+   * hydro-pump hum & bubbling water filtration (centered at Z = -15 m),
+   * Tier 2 60 Hz / 120 Hz battery-vault inverter whine (centered at Z = -45 m),
+   * and surface solar servo alignment clicks from a single frame payload.
+   */
+  updateBaseAmbience(params: BaseAmbienceUpdateParams): void {
+    if (this.disposed) return;
+    const radial =
+      params.radialDistanceM !== undefined && Number.isFinite(params.radialDistanceM)
+        ? Math.max(0, params.radialDistanceM)
+        : 0;
+
+    // 1. Tier 1 hydro-pump hum & bubbling filtration (Z = -15 m).
+    let hydroLevel = this.hydroPumpLevel;
+    if (params.hydroPumpIntensity !== undefined && Number.isFinite(params.hydroPumpIntensity)) {
+      hydroLevel = clamp01(params.hydroPumpIntensity);
+    } else if (
+      params.playerElevationM !== undefined &&
+      Number.isFinite(params.playerElevationM)
+    ) {
+      const dz = Math.abs(params.playerElevationM - HYDRO_TIER1_ELEVATION_M);
+      const dist = Math.hypot(dz, radial * 0.5);
+      hydroLevel = clamp01(1 - dist / HYDRO_AUDIBLE_RADIUS_M);
+    }
+    if (params.hydroActive === false) hydroLevel = 0;
+    this.setHydroPumpAmbience(hydroLevel, params.bubbleRateFactor ?? this.hydroBubbleRateFactor);
+
+    // 2. Tier 2 high-voltage inverter whine (60 Hz / 120 Hz near Z = -45 m).
+    let inverterLevel = this.inverterWhineLevel;
+    if (params.inverterIntensity !== undefined && Number.isFinite(params.inverterIntensity)) {
+      inverterLevel = clamp01(params.inverterIntensity);
+    } else if (
+      params.playerElevationM !== undefined &&
+      Number.isFinite(params.playerElevationM)
+    ) {
+      const dz = Math.abs(params.playerElevationM - INVERTER_VAULT_ELEVATION_M);
+      const dist = Math.hypot(dz, radial * 0.5);
+      inverterLevel = clamp01(1 - dist / INVERTER_AUDIBLE_RADIUS_M);
+    }
+    if (params.inverterActive === false) inverterLevel = 0;
+    this.setInverterWhine(inverterLevel, params.inverterLoadRatio ?? this.inverterLoadRatio);
+
+    // 3. Solar servo rotation clicks on array tracking adjustment.
+    if (
+      params.solarSlewDeltaRad !== undefined &&
+      Number.isFinite(params.solarSlewDeltaRad)
+    ) {
+      this.updateSolarServoAlignment(params.solarSlewDeltaRad);
+    }
+  }
+
+  /** Snapshot of all Spec 39 Phase 5 base audio states — harness readback. */
+  getBaseAmbienceState(): {
+    hydroPumpLevel: number;
+    hydroPumpFreqHz: number;
+    hydroBubbleFilterFreqHz: number;
+    hydroBubbleCount: number;
+    lastHydroBubbleAt: number;
+    inverterWhineLevel: number;
+    inverterFundamentalHz: number;
+    inverterHarmonicHz: number;
+    solarServoClickCount: number;
+    lastSolarServoClickAt: number;
+  } {
+    const inv = this.getInverterFrequenciesHz();
+    return {
+      hydroPumpLevel: this.getHydroPumpLevel(),
+      hydroPumpFreqHz: this.getHydroPumpFrequencyHz(),
+      hydroBubbleFilterFreqHz: this.getHydroBubbleFilterFrequencyHz(),
+      hydroBubbleCount: this.hydroBubbleCount,
+      lastHydroBubbleAt: this.lastHydroBubbleAt,
+      inverterWhineLevel: this.getInverterWhineLevel(),
+      inverterFundamentalHz: inv.fundamentalHz,
+      inverterHarmonicHz: inv.harmonicHz,
+      solarServoClickCount: this.solarServoClickCount,
+      lastSolarServoClickAt: this.lastSolarServoClickAt,
+    };
+  }
+
   // -- internals ---------------------------------------------------------------------
 
   private chirpTone(offset: number, dur: number, freqStart: number, freqEnd: number): void {
@@ -2521,6 +2999,88 @@ export class LunarAudioSystem {
     tremolo.start();
     crackle.start();
 
+    // -- Spec 39 Phase 5: Tier 1 hydro-pump hum & bubbling water filtration ----
+    this.hydroPumpOsc = ctx.createOscillator();
+    this.hydroPumpOsc.type = 'sine';
+    this.hydroPumpOsc.frequency.value = HYDRO_PUMP_HUM_HZ;
+    this.hydroPumpHarmonicOsc = ctx.createOscillator();
+    this.hydroPumpHarmonicOsc.type = 'triangle';
+    this.hydroPumpHarmonicOsc.frequency.value = HYDRO_PUMP_HARMONIC_HZ;
+    const hydroHarmMix = ctx.createGain();
+    hydroHarmMix.gain.value = 0.35;
+    this.hydroPumpFilter = ctx.createBiquadFilter();
+    this.hydroPumpFilter.type = 'lowpass';
+    this.hydroPumpFilter.frequency.value = 220;
+    this.hydroPumpGain = ctx.createGain();
+    this.hydroPumpGain.gain.value = 0;
+    this.hydroPumpOsc.connect(this.hydroPumpFilter);
+    this.hydroPumpHarmonicOsc.connect(hydroHarmMix);
+    hydroHarmMix.connect(this.hydroPumpFilter);
+    this.hydroPumpFilter.connect(this.hydroPumpGain);
+    this.hydroPumpGain.connect(this.worldMode);
+    this.ownedVoices.push(this.hydroPumpOsc, this.hydroPumpHarmonicOsc);
+    this.hydroPumpOsc.start();
+    this.hydroPumpHarmonicOsc.start();
+
+    this.hydroBubbleSource = ctx.createBufferSource();
+    if (noise !== null) this.hydroBubbleSource.buffer = noise;
+    this.hydroBubbleSource.loop = true;
+    this.hydroBubbleFilter = ctx.createBiquadFilter();
+    this.hydroBubbleFilter.type = 'bandpass';
+    this.hydroBubbleFilter.frequency.value =
+      HYDRO_BUBBLE_FILTER_HZ * (0.85 + 0.15 * this.hydroBubbleRateFactor);
+    this.hydroBubbleFilter.Q.value = HYDRO_BUBBLE_FILTER_Q;
+    this.hydroBubbleLfo = ctx.createOscillator();
+    this.hydroBubbleLfo.type = 'sine';
+    this.hydroBubbleLfo.frequency.value = HYDRO_BUBBLE_LFO_HZ * this.hydroBubbleRateFactor;
+    const bubbleLfoDepth = ctx.createGain();
+    bubbleLfoDepth.gain.value = 220;
+    this.hydroBubbleLfo.connect(bubbleLfoDepth);
+    bubbleLfoDepth.connect(this.hydroBubbleFilter.frequency);
+    this.hydroBubbleGain = ctx.createGain();
+    this.hydroBubbleGain.gain.value = 0;
+    this.hydroBubbleSource.connect(this.hydroBubbleFilter);
+    this.hydroBubbleFilter.connect(this.hydroBubbleGain);
+    this.hydroBubbleGain.connect(this.worldMode);
+    this.ownedVoices.push(this.hydroBubbleSource, this.hydroBubbleLfo);
+    this.hydroBubbleSource.start();
+    this.hydroBubbleLfo.start();
+
+    // -- Spec 39 Phase 5: Tier 2 high-voltage inverter whine (60 Hz / 120 Hz) --
+    this.inverterOsc60 = ctx.createOscillator();
+    this.inverterOsc60.type = 'sine';
+    this.inverterOsc60.frequency.value = INVERTER_FUNDAMENTAL_HZ;
+    this.inverterOsc120 = ctx.createOscillator();
+    this.inverterOsc120.type = 'sawtooth';
+    this.inverterOsc120.frequency.value = INVERTER_HARMONIC_HZ;
+    const inv60Mix = ctx.createGain();
+    inv60Mix.gain.value = 0.65;
+    const inv120Mix = ctx.createGain();
+    inv120Mix.gain.value = 0.55;
+    this.inverterFilter = ctx.createBiquadFilter();
+    this.inverterFilter.type = 'lowpass';
+    this.inverterFilter.frequency.value = 360 + this.inverterLoadRatio * 360;
+    this.inverterFilter.Q.value = 2.4;
+    this.inverterGain = ctx.createGain();
+    this.inverterGain.gain.value = 0;
+    this.inverterOsc60.connect(inv60Mix);
+    inv60Mix.connect(this.inverterFilter);
+    this.inverterOsc120.connect(inv120Mix);
+    inv120Mix.connect(this.inverterFilter);
+    this.inverterFilter.connect(this.inverterGain);
+    const invRipple = ctx.createOscillator();
+    invRipple.type = 'sine';
+    invRipple.frequency.value = INVERTER_RIPPLE_LFO_HZ;
+    const invRippleDepth = ctx.createGain();
+    invRippleDepth.gain.value = 0.08;
+    invRipple.connect(invRippleDepth);
+    invRippleDepth.connect(this.inverterGain.gain);
+    this.inverterGain.connect(this.worldMode);
+    this.ownedVoices.push(this.inverterOsc60, this.inverterOsc120, invRipple);
+    this.inverterOsc60.start();
+    this.inverterOsc120.start();
+    invRipple.start();
+
     // -- music bus: 800 Hz low-pass into the music fader ------------------------
     this.musicFilter = ctx.createBiquadFilter();
     this.musicFilter.type = 'lowpass';
@@ -2618,6 +3178,29 @@ export class LunarAudioSystem {
         BASE_LEVEL.capWhine * this.volumes.sfx * this.capWhineDrive,
         t,
         0.08,
+      );
+    }
+    // Spec 39 Phase 5: Tier 1 hydro-pump hum & bubbling water filtration.
+    if (this.hydroPumpGain !== null) {
+      this.hydroPumpGain.gain.setTargetAtTime(
+        HYDRO_PUMP_BASE_LEVEL * this.volumes.sfx * this.hydroPumpLevel,
+        t,
+        0.1,
+      );
+    }
+    if (this.hydroBubbleGain !== null) {
+      this.hydroBubbleGain.gain.setTargetAtTime(
+        HYDRO_BUBBLE_BASE_LEVEL * this.volumes.sfx * this.hydroPumpLevel,
+        t,
+        0.1,
+      );
+    }
+    // Spec 39 Phase 5: Tier 2 60 Hz / 120 Hz battery-vault inverter whine.
+    if (this.inverterGain !== null) {
+      this.inverterGain.gain.setTargetAtTime(
+        INVERTER_WHINE_BASE_LEVEL * this.volumes.sfx * this.inverterWhineLevel,
+        t,
+        0.1,
       );
     }
   }
