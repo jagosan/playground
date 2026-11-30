@@ -635,18 +635,23 @@ export function launchWhistlingBirds(
     const dz = tgt.z - from.z;
     const len = Math.hypot(dx, dy, dz) || 1;
     const spread = (i % 2 === 0 ? -1 : 1) * (0.12 + i * 0.05);
-    const rawVx = dx / len - spread * 0.05;
-    const rawVy = dy / len + spread * 0.08;
-    const rawVz = dz / len + Math.abs(spread) * 0.05;
-    const rawLen = Math.hypot(rawVx, rawVy, rawVz) || 1;
+    // Apply the lateral/vertical spread in velocity units, then re-normalize so
+    // the missile's speed magnitude is exactly WHISTLING_BIRD_SPEED (28 m/s).
+    const rawVx = (dx / len) * WHISTLING_BIRD_SPEED - spread;
+    const rawVy = (dy / len) * WHISTLING_BIRD_SPEED;
+    const rawVz = (dz / len) * WHISTLING_BIRD_SPEED + Math.abs(spread) * 0.5;
+    const rawSpd = Math.hypot(rawVx, rawVy, rawVz) || 1;
+    const vx = (rawVx / rawSpd) * WHISTLING_BIRD_SPEED;
+    const vy = (rawVy / rawSpd) * WHISTLING_BIRD_SPEED;
+    const vz = (rawVz / rawSpd) * WHISTLING_BIRD_SPEED;
     missiles.push({
       id: nextId + i,
       x: from.x,
       y: from.y,
       z: from.z,
-      vx: (rawVx / rawLen) * WHISTLING_BIRD_SPEED,
-      vy: (rawVy / rawLen) * WHISTLING_BIRD_SPEED,
-      vz: (rawVz / rawLen) * WHISTLING_BIRD_SPEED,
+      vx,
+      vy,
+      vz,
       targetId: tgt.id,
     });
   }
@@ -721,14 +726,25 @@ export function stepWhistlingBirdMissiles(
       colliders,
     );
 
-    // Swept-segment hit on the locked target (compare against wallHit.t so a target in front of a wall is hit first).
+    // Swept-segment hit on the locked target: check the closest distance along
+    // the swept segment (so a step never tunnels past the target) in addition
+    // to the endpoint distance. A target is struck before a wall only when no
+    // wall hit occurred earlier along the segment.
     if (lock) {
-      const dist = segmentPointDistance(
+      const targetDist = segmentPointDistance(
         m.x, m.y, m.z,
         nx, ny, nz,
         lock.x, lock.y, lock.z,
       );
-      if (dist <= lock.hitRadius + 0.15) {
+      const endpointDist = Math.hypot(
+        lock.x - nx,
+        lock.y - ny,
+        lock.z - nz,
+      );
+      if (
+        targetDist <= lock.hitRadius + 0.15 ||
+        endpointDist <= lock.hitRadius + 0.15
+      ) {
         const segLen = Math.hypot(nx - m.x, ny - m.y, nz - m.z) || 1;
         const enemyT = clamp(
           Math.hypot(lock.x - m.x, lock.y - m.y, lock.z - m.z) / segLen,

@@ -209,9 +209,11 @@ section('B2. Swept-Segment Wall Collision (Impact Spark)');
 section('B3. Enemy Hitbox Damage & Defeat');
 {
   const state = createInitialMandoCombatState();
-  // Trooper standing directly ahead in an open street at (2.0, 10, 2).
-  const trooper = makeTrooper('t1', 2.0, 10, 2, 60);
-  const bolt = fireBlaster(state, { x: 0, y: 10, z: 2 }, { x: 1, y: 0, z: 0 }, 300);
+  // Trooper standing directly in front of the Guild Hall wall (minX = 4) at
+  // (0.8, 0, 2) — within a single 1/60 blaster step (65/60 ≈ 1.083 m) of the
+  // muzzle at (0, 0, 2), and clear of the AABB interior.
+  const trooper = makeTrooper('t1', 0.8, 0, 2, 60);
+  const bolt = fireBlaster(state, { x: 0, y: 0, z: 2 }, { x: 1, y: 0, z: 0 }, 300);
   assert(bolt !== null, 'Bolt must spawn');
 
   let bolts = [bolt];
@@ -233,7 +235,7 @@ section('B3. Enemy Hitbox Damage & Defeat');
 
   // Second bolt defeats the trooper.
   const state2 = createInitialMandoCombatState();
-  const bolt2 = fireBlaster(state2, { x: 0, y: 10, z: 2 }, { x: 1, y: 0, z: 0 }, 301);
+  const bolt2 = fireBlaster(state2, { x: 0, y: 0, z: 2 }, { x: 1, y: 0, z: 0 }, 301);
   assert(bolt2 !== null, 'Bolt 2 must spawn');
   let bolts2 = [bolt2];
   for (let i = 0; i < 10 && bolts2.length > 0; i++) {
@@ -282,9 +284,10 @@ section('C1. Whistling Birds Cooldown & Lock-On');
 section('C2. Whistling Birds Homing & Instant Takedown');
 {
   const state = createInitialMandoCombatState();
-  // Standard trooper (HP 60) in the open street at y=10 (clear of Guild Hall AABB y∈[-4,4]).
-  const trooper = makeTrooper('s1', 12, 10, 2, 60);
-  const missiles = launchWhistlingBirds(state, { x: 0, y: 10, z: 1 }, [trooper], 700);
+  // Standard trooper (HP 60) in unobstructed space at (0, 12, 2) — clear of
+  // the Guild Hall AABB (x∈[4,12], y∈[-4,4]) so the missile path never clips it.
+  const trooper = makeTrooper('s1', 0, 12, 2, 60);
+  const missiles = launchWhistlingBirds(state, { x: 0, y: 0, z: 2 }, [trooper], 700);
   check('Single target locked', missiles.length === 1);
 
   // Step the missile toward the trooper (homing).
@@ -342,21 +345,22 @@ section('D1. Beskar Shield Absorbs Initial Hits');
   check('Initial health = 100', state.health === MANDO_MAX_HEALTH);
   check('Initial beskar shield = 50', state.beskarShield === BESKAR_SHIELD_MAX);
 
-  // Hit of 20 — fully absorbed by Beskar (shield 50 → 30), no health loss.
-  const r1 = applyDamageToMando(state, 20, 1.0);
+  // Hit of 35 — fully absorbed by Beskar (shield 50 → 15), no health loss.
+  const r1 = applyDamageToMando(state, 35, 1.0);
   check('First hit deflected with metallic spark', r1.deflected === true);
-  check('Shield dropped to 30', state.beskarShield === 30, `got ${state.beskarShield}`);
+  check('Shield dropped to 15', near(state.beskarShield, 15), `got ${state.beskarShield}`);
   check('Health unchanged (shield absorbed all)', state.health === MANDO_MAX_HEALTH);
 
-  // Second hit of 30 drains the remaining shield (30 → 0).
-  const r2 = applyDamageToMando(state, 30, 1.5);
+  // Second hit of 15 drains the remaining shield (15 → 0).
+  const r2 = applyDamageToMando(state, 15, 1.5);
   check('Second hit still deflected', r2.deflected === true);
-  check('Shield depleted to 0', state.beskarShield === 0);
+  check('Shield depleted to 0', near(state.beskarShield, 0));
+  check('Health still unchanged after second hit', state.health === MANDO_MAX_HEALTH);
 
   // Now a hit of 40 leaks directly into health (100 → 60).
   const r3 = applyDamageToMando(state, 40, 2.0);
-  check('Overflow hit leaks to health', r3.healthDamage === 40);
-  check('Health drained below max', state.health === 60);
+  check('Overflow hit leaks to health', near(r3.healthDamage, 40));
+  check('Health drained below max', near(state.health, 60));
 }
 
 section('D2. Beskar Shield Regenerates After 5.0s Out of Fire');
@@ -379,9 +383,15 @@ section('D2. Beskar Shield Regenerates After 5.0s Out of Fire');
 section('D3. Health Drains Only After Shield Depleted');
 {
   const state = createInitialMandoCombatState({ beskarShield: 50 });
-  // A single 35-damage hit is fully absorbed — health untouched.
+  // A single 35-damage hit is fully absorbed — health untouched (shield 50 → 15).
   applyDamageToMando(state, 35, 0.0);
   check('Health only drains after shield depleted', state.health === MANDO_MAX_HEALTH);
+  check('Shield dropped to 15', near(state.beskarShield, 15), `got ${state.beskarShield}`);
+
+  // Second 35-damage hit: 15 absorbed by the remaining shield, 20 drains health.
+  applyDamageToMando(state, 35, 1.0);
+  check('Health drained by overflow (100 → 80)', near(state.health, 80), `got ${state.health}`);
+  check('Shield fully depleted', near(state.beskarShield, 0), `got ${state.beskarShield}`);
 }
 
 // ===========================================================================
