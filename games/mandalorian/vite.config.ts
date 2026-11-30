@@ -1,25 +1,40 @@
 /**
- * Mandalorian: Nevarro Frontier — Vite configuration (Spec 40 §2).
+ * Mandalorian: Nevarro Frontier — Vite configuration (Spec 41 §3 Phase 1).
  *
- * This is a smoke-test-only project. The browser app is not implemented yet.
- * Build passes with an empty dist directory for verification.
+ * The browser client lives under `src/client`. `root` is pinned to `src/client`
+ * so the entry HTML lands at `dist/index.html` and a static host serves it as the
+ * site root. The HUD stylesheet outside the root (`../ui/mando-hud.css`) and the
+ * shared lunar-frontier sources are whitelisted through `server.fs.allow`.
+ *
+ * Unlike the Spec 40 smoke-only stub, this is a real production client bundle:
+ * Babylon/three are bundled (no `external` escape hatch), so `dist/` is fully
+ * self-contained and CDN-droppable.
  */
 import { defineConfig } from 'vite';
 import { resolve } from 'node:path';
 
 const PACKAGE_ROOT = import.meta.dirname;
+const CLIENT_ROOT = resolve(PACKAGE_ROOT, 'src/client');
 
 export default defineConfig({
-  build: {
-    target: 'es2022',
-    outDir: resolve(PACKAGE_ROOT, 'dist'),
-    emptyOutDir: true,
-    rollupOptions: {
-      external: ['three', '@babylonjs/core'],
-      output: {
-        sourcemap: false,
-      },
+  // Relative asset URLs → the build is host-path agnostic (Cloudflare Pages,
+  // Nginx sub-folder, GitHub Pages project pages).
+  base: './',
+  root: CLIENT_ROOT,
+  server: {
+    host: '0.0.0.0',
+    port: 5175,
+    open: false,
+    fs: {
+      allow: [
+        PACKAGE_ROOT,
+        resolve(PACKAGE_ROOT, '../lunar-frontier'),
+      ],
     },
+  },
+  preview: {
+    host: '0.0.0.0',
+    port: 5175,
   },
   resolve: {
     alias: {
@@ -28,5 +43,14 @@ export default defineConfig({
   },
   optimizeDeps: {
     exclude: ['@lunar'],
+  },
+  build: {
+    target: 'es2022',
+    outDir: resolve(PACKAGE_ROOT, 'dist'),
+    emptyOutDir: true,
+    // Babylon is one large dependency; keep chunking predictable rather than
+    // failing the build on the default 500 kB warning threshold.
+    chunkSizeWarningLimit: 4096,
+    sourcemap: false,
   },
 });

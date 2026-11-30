@@ -1,14 +1,64 @@
 <!DOCTYPE html>
+<!--
+  Mandalorian: Nevarro Frontier — interactive web client entry (Spec 41 §3 Phase 1).
+
+  Served through Vite (`npx vite --root games/mandalorian`, then /src/client/index.html)
+  or statically after `vite build`. The Babylon WebGL2 canvas fills the viewport;
+  the glassmorphic Beskar HUD (#mando-hud) layers on top of it, so this file
+  stays thin: canvas + HUD mount + module entry.
+-->
 <html lang="en">
-<head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <title>Mandalorian: Nevarro Frontier</title>
-  <link rel="stylesheet" href="../ui/mando-hud.css" />
-</head>
-<body>
-  <canvas id="renderCanvas" style="width:100%;height:100%;display:block;touch-action:none;"></canvas>
-  <div id="mando-hud"></div>
-  <script type="module" src="./main.ts"></script>
-</body>
+  <head>
+    <meta charset="UTF-8" />
+    <!-- Spec 41 Phase 1: lock pinch-zoom; viewport-fit=cover feeds safe-area insets. -->
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
+    <meta name="color-scheme" content="dark" />
+    <!-- iOS standalone (Add to Home Screen) -->
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="NevarroFrontier" />
+    <title>Mandalorian: Nevarro Frontier</title>
+    <link rel="stylesheet" href="../ui/mando-hud.css" />
+    <style>
+      :root {
+        color-scheme: dark;
+      }
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        background: #000;
+        color: #b8c2cc;
+        font-family: ui-monospace, "SFMono-Regular", "JetBrains Mono", Menlo, Consolas, monospace;
+      }
+      /* Render canvas fills the viewport beneath the HUD layer. */
+      #renderCanvas {
+        position: fixed;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        display: block;
+        outline: none;
+        touch-action: none;
+      }
+      /* HUD overlays the canvas; pointer-events:none so clicks reach the scene. */
+      #mando-hud {
+        position: fixed;
+        inset: 0;
+        z-index: 10;
+        pointer-events: none;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="renderCanvas" tabindex="0" aria-label="Mandalorian Nevarro Frontier view"></canvas>
+    <div id="mando-hud"></div>
+    <script type="module" src="./main.ts"></script>
+  </body>
 </html>
