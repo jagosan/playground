@@ -81,6 +81,23 @@ import type {
   HunterReticleState,
 } from '../ui/HunterHUD.ts';
 import { HunterAudioSystem } from '../audio/HunterAudioSystem.ts';
+import {
+  HunterInputArbiter,
+  GAMEPAD_TRIGGER_THRESHOLD,
+  gamepadButtonPressed,
+} from './HunterInputArbiter.ts';
+import type {
+  GamepadButtonSource,
+  GamepadEdges,
+  GamepadSourceLike,
+  InputSource,
+  MovementIntent,
+} from './HunterInputArbiter.ts';
+import {
+  HunterTouchControls,
+  isTouchDevice,
+  touchModeRequested,
+} from './HunterTouchControls.ts';
 
 // ============================================================================
 // CONTROL CONSTANTS
@@ -93,7 +110,7 @@ export const GAMEPAD_BUTTON_BIRDS = 4;
 /** Standard Gamepad mapping: buttons[2] == face-west (X on Xbox). */
 export const GAMEPAD_BUTTON_INTERACT = 2;
 /** Analog trigger press threshold (RT reports 0..1 in `value`). */
-export const GAMEPAD_TRIGGER_THRESHOLD = 0.72;
+export { GAMEPAD_TRIGGER_THRESHOLD, gamepadButtonPressed };
 /** How long the reticle holds the white hitmarker flash after an enemy hit. */
 export const HITMARKER_DURATION_S = 0.15;
 /** Extra angular slack (radians) on the reticle hover cone test. */
@@ -241,37 +258,13 @@ export function findUndiscoveredLandmarkAt(
  */
 export const MUZZLE_HEIGHT_M = 0.2;
 
-/** Minimal structural shape of a `Gamepad.buttons[i]` entry. */
-export interface GamepadButtonSource {
-  pressed?: boolean;
-  value?: number;
-}
-
-/** Minimal structural shape of a `Gamepad` (injectable for headless tests). */
-export interface GamepadSourceLike {
-  buttons: ReadonlyArray<GamepadButtonSource | null>;
-}
-
-/** Edge-triggered gamepad action frame. */
-export interface GamepadEdges {
-  fire: boolean;
-  birds: boolean;
-  interact: boolean;
-}
+// Gamepad structural source types + edge frame live in HunterInputArbiter.ts
+// (Spec 41 Phase 3); re-exported here so existing consumers keep working.
+export type { GamepadButtonSource, GamepadSourceLike, GamepadEdges };
 
 // ============================================================================
 // PURE CONTROL HELPERS (headless-testable)
 // ============================================================================
-
-/** True when the gamepad button at `index` is pressed / trigger past threshold. */
-export function gamepadButtonPressed(
-  source: GamepadSourceLike,
-  index: number,
-): boolean {
-  const btn = source.buttons[index];
-  if (!btn) return false;
-  return btn.pressed === true || (btn.value ?? 0) >= GAMEPAD_TRIGGER_THRESHOLD;
-}
 
 /**
  * Reticle hover test: returns the nearest living target whose hit sphere
@@ -407,6 +400,22 @@ export class HunterApp {
   private _gamepadOverride: GamepadSourceLike | null = null;
   private _detachInput: (() => void) | null = null;
 
+  // -- Unified input arbiter state (Spec 41 §3 Phase 3) ---------------------
+  /** Keyboard/gamepad/touch combiner + active-source tracker. */
+  private readonly _arbiter = new HunterInputArbiter();
+  /** Live left virtual thumbstick vector (deadzoned camera-relative axes). */
+  private _touchMove = { forward: 0, strafe: 0 };
+  /** Accumulated right look-zone drag deltas this frame (virtual px). */
+  private _touchLook = { dx: 0, dy: 0 };
+  /** One-shot [🎥 VIEW] tap edge (consumed every `update`). */
+  private _touchViewPressed = false;
+  /** [🚀 JET] hold state. */
+  private _touchJet = false;
+  /** True while a finger is actively touching the overlay (no afterglow). */
+  private _touchContact = false;
+  /** Mobile touch overlay instance, or null while disabled. */
+  public touchControls: HunterTouchControls | null = null;
+
   /**
    * Create the application. Headless-safe: pass `null` (or omit) the canvas
    * for NullEngine smoke suites — DOM input/HUD mounting is then skipped.
@@ -491,6 +500,13 @@ export class HunterApp {
       onInteract: () => {
         this.interact();
       },
+      onJetpackStart: () => {
+        // Spec 41 Phase 3: HUD [🚀 JET] press-and-hold ignition.
+        this._touchJet = true;
+      },
+      onJetpackEnd: () => {
+        this._touchJet = false;
+      },
       onViewToggle: () => {
         // Spec 41 Phase 2: [VIEW] cycles the chase-camera presets.
         this.cycleCameraPreset();
@@ -501,6 +517,15 @@ export class HunterApp {
 
     if (canvas) {
       this.attachInputHandlers(canvas);
+      // Spec 41 Phase 3: auto-activate the mobile overlay on touch devices
+      // (or when the URL carries the ?touch=1 force flag).
+      const search =
+        typeof location !== 'undefined' && typeof location.search === 'string'
+          ? location.search
+          : undefined;
+      if (isTouchDevice() || touchModeRequested(search)) {
+        this.enableTouchControls();
+      }
     }
     this.syncAvatar(1 / 60);
     this.pushHudFrame();
@@ -637,6 +662,48 @@ export class HunterApp {
     };
     this._gamepadPrev = { fire, birds, interact };
     return edges;
+  }
+
+  // ==========================================================================
+  // MOBILE TOUCH CONTROLS (Spec 41 §3 Phase 3)
+  // ==========================================================================
+
+  /** The input surface the arbiter currently claims (tests/HUD/diagnostics). */
+  public get inputSource(): InputSource {
+    return this._arbiter.activeSource;
+  }
+
+  /**
+   * Enable (idempotent) the mobile virtual dual-stick + [🚀 JET]/[🎥 VIEW]
+   * overlay. Headless-safe: passing a null container builds a state-only
+   * `HunterTouchControls` that smoke suites drive programmatically via
+   * `pointerDown/pointerMove/pointerUp/pressJetButton/pressViewButton`.
+   */
+  public enableTouchControls(container?: HTMLElement | null): HunterTouchControls {
+    if (this.touchControls) return this.touchControls;
+    const controls = new HunterTouchControls(
+      { container: container ?? null },
+      {
+        onMove: (forward, strafe) => {
+          this._touchMove = { forward, strafe };
+        },
+        onLookDelta: (dxPx, dyPx) => {
+          this._touchLook.dx += dxPx;
+          this._touchLook.dy += dyPx;
+        },
+        onJetpackHold: (held) => {
+          this._touchJet = held;
+        },
+        onViewPress: () => {
+          this._touchViewPressed = true;
+        },
+        onContactChange: (active) => {
+          this._touchContact = active;
+        },
+      },
+    );
+    this.touchControls = controls;
+    return controls;
   }
 
   // ==========================================================================
@@ -899,14 +966,16 @@ export class HunterApp {
     const step = Math.min(dt, MAX_FRAME_DT_S);
     this.gameTime += step;
 
-    // 1. Gamepad edges (keyboard/mouse/touch act directly via handlers).
+    // 1. Gamepad action edges (fire/birds/interact act immediately on press).
     const gp = this.pollGamepad();
     if (gp.fire) this.fire();
     if (gp.birds) this.launchBirds();
     if (gp.interact) this.interact();
 
-    // 2. Movement physics (WASD world-relative, Shift sprint, Space jetpack).
-    const input: HunterInputState = {
+    // 2. Unified input arbitration (Spec 41 §3 Phase 3): keyboard + gamepad
+    //    analog sticks + mobile touch fold into one frame; movement stays
+    //    camera-relative via `cameraYaw` (Shift sprint, Space/hold jetpack).
+    const kbIntent: MovementIntent = {
       forward:
         (this._keys.has('KeyW') || this._keys.has('ArrowUp') ? 1 : 0) -
         (this._keys.has('KeyS') || this._keys.has('ArrowDown') ? 1 : 0),
@@ -915,6 +984,40 @@ export class HunterApp {
         (this._keys.has('KeyA') || this._keys.has('ArrowLeft') ? 1 : 0),
       sprint: this._keys.has('ShiftLeft') || this._keys.has('ShiftRight'),
       jetpack: this._keys.has('Space'),
+      lookDX: 0,
+      lookDY: 0,
+      viewPressed: false,
+    };
+    const touchIntent: MovementIntent = {
+      forward: this._touchMove.forward,
+      strafe: this._touchMove.strafe,
+      sprint: false,
+      jetpack: this._touchJet,
+      lookDX: this._touchLook.dx,
+      lookDY: this._touchLook.dy,
+      viewPressed: this._touchViewPressed,
+    };
+    const frame = this._arbiter.arbitrate(
+      kbIntent,
+      this._gamepadOverride ?? this.readNavigatorGamepad(),
+      touchIntent,
+      this._touchContact,
+      step,
+    );
+    // Consume one-shot touch look deltas + the [🎥 VIEW] tap edge.
+    this._touchLook = { dx: 0, dy: 0 };
+    this._touchViewPressed = false;
+
+    if (frame.lookDX !== 0 || frame.lookDY !== 0) {
+      this.applyLookDelta(frame.lookDX, frame.lookDY);
+    }
+    if (frame.viewPressed) this.cycleCameraPreset();
+
+    const input: HunterInputState = {
+      forward: frame.forward,
+      strafe: frame.strafe,
+      sprint: frame.sprint,
+      jetpack: frame.jetpack,
       cameraYaw: this.cameraYaw,
     };
     this.hunter = stepHunterPhysics(
@@ -1044,6 +1147,10 @@ export class HunterApp {
     if (this._detachInput) {
       this._detachInput();
       this._detachInput = null;
+    }
+    if (this.touchControls) {
+      this.touchControls.dispose();
+      this.touchControls = null;
     }
     this.quest.dispose();
     this.enemyManager.clear();

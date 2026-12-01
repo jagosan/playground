@@ -349,6 +349,14 @@ export class HunterHUD {
     this.jetpackBtn = this.createTouchButton('[🚀 JET]', () => {
       this.callbacks?.onJetpackStart?.();
     });
+    // Spec 41 Phase 3: [🚀 JET] is a HOLD button — release extinguishes.
+    const jetRelease = (e: Event): void => {
+      e.preventDefault();
+      this.callbacks?.onJetpackEnd?.();
+    };
+    this.jetpackBtn.addEventListener('pointerup', jetRelease);
+    this.jetpackBtn.addEventListener('pointercancel', jetRelease);
+    this.jetpackBtn.addEventListener('mouseup', jetRelease);
     this.viewBtn = this.createTouchButton('[🎥 VIEW]', () => {
       this.callbacks?.onViewToggle?.();
     });

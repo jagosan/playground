@@ -250,8 +250,8 @@ if (saloon) {
   );
   const banner = app.discoveryBannerText ?? '';
   assert(
-    banner.startsWith('DISCOVERED:') && banner.includes('THE SALOON'),
-    `banner reads DISCOVERED: THE SALOON (got '${banner}')`,
+    banner.startsWith('DISCOVERED:') && banner.includes('FRONTIER SALOON'),
+    `banner reads DISCOVERED: FRONTIER SALOON (got '${banner}')`,
   );
   assert(banner.includes('1/5'), 'banner carries X/5 counter');
 
@@ -277,7 +277,8 @@ if (saloon) {
     'HUD receives full landmark checklist',
   );
   assert(
-    hudData !== null && (hudData.discoveryText ?? '').includes('THE SALOON'),
+    hudData !== null &&
+      (hudData.discoveryText ?? '').includes('FRONTIER SALOON'),
     'HUD mirrors discovery banner text',
   );
 

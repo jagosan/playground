@@ -437,3 +437,80 @@
   border-color: #22c55e;
   color: #bbf7d0;
 }
+
+/* ==========================================================================
+   Spec 41 Phase 3: mobile virtual dual-stick + [🚀 JET] / [🎥 VIEW] overlay
+   (#frontier-touch-controls). The overlay itself is pointer-transparent —
+   only its zones/buttons receive touches — and every surface sets
+   touch-action: none so the browser never pans/zooms/scrolls the game.
+   ========================================================================== */
+
+#frontier-touch-controls.frontier-touch-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 45;
+  pointer-events: none;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* Floating thumbstick base (appears at first left-half contact). */
+.frontier-touch-stick-base {
+  position: absolute;
+  width: 128px;
+  height: 128px;
+  border-radius: 50%;
+  border: 2px solid rgba(217, 164, 65, 0.45);
+  background: rgba(20, 22, 24, 0.35);
+  display: none;
+  pointer-events: none;
+  touch-action: none;
+}
+
+.frontier-touch-stick-base.is-active {
+  display: block;
+}
+
+.frontier-touch-stick-base::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 52px;
+  height: 52px;
+  margin: -26px 0 0 -26px;
+  border-radius: 50%;
+  background: rgba(192, 199, 200, 0.4);
+  border: 2px solid rgba(217, 164, 65, 0.75);
+}
+
+/* Action buttons: JET hold + VIEW tap, bottom-right thumb reach. */
+.frontier-touch-action-btn {
+  position: absolute;
+  pointer-events: auto;
+  touch-action: none;
+  padding: 14px 18px;
+  border-radius: 14px;
+  border: 2px solid rgba(217, 164, 65, 0.8);
+  background: rgba(20, 22, 24, 0.62);
+  color: #fde68a;
+  font-family: inherit;
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.frontier-touch-jet-btn {
+  right: 22px;
+  bottom: 116px;
+  border-color: rgba(239, 68, 68, 0.85);
+  color: #fecaca;
+}
+
+.frontier-touch-view-btn {
+  right: 22px;
+  bottom: 48px;
+}
