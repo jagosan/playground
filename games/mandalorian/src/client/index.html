@@ -1,10 +1,10 @@
 <!DOCTYPE html>
 <!--
-  Mandalorian: Nevarro Frontier — interactive web client entry (Spec 41 §3 Phase 1).
+  Frontier Bounty: Dustport — interactive web client entry (Spec 41 §3 Phase 1).
 
-  Served through Vite (`npx vite --root games/mandalorian`, then /src/client/index.html)
+  Served through Vite (`npx vite --host 0.0.0.0 --port 5175` from the package directory, then /src/client/index.html)
   or statically after `vite build`. The Babylon WebGL2 canvas fills the viewport;
-  the glassmorphic Beskar HUD (#mando-hud) layers on top of it, so this file
+  the glassmorphic Titanium HUD (#hunter-hud) layers on top of it, so this file
   stays thin: canvas + HUD mount + module entry.
 -->
 <html lang="en">
@@ -19,9 +19,9 @@
     <!-- iOS standalone (Add to Home Screen) -->
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-    <meta name="apple-mobile-web-app-title" content="NevarroFrontier" />
-    <title>Mandalorian: Nevarro Frontier</title>
-    <link rel="stylesheet" href="../ui/mando-hud.css" />
+    <meta name="apple-mobile-web-app-title" content="DustportFrontier" />
+    <title>Frontier Bounty: Dustport</title>
+    <link rel="stylesheet" href="../ui/hunter-hud.css" />
     <style>
       :root {
         color-scheme: dark;
@@ -48,7 +48,7 @@
         touch-action: none;
       }
       /* HUD overlays the canvas; pointer-events:none so clicks reach the scene. */
-      #mando-hud {
+      #hunter-hud {
         position: fixed;
         inset: 0;
         z-index: 10;
@@ -57,8 +57,8 @@
     </style>
   </head>
   <body>
-    <canvas id="renderCanvas" tabindex="0" aria-label="Mandalorian Nevarro Frontier view"></canvas>
-    <div id="mando-hud"></div>
+    <canvas id="renderCanvas" tabindex="0" aria-label="Frontier Bounty: Dustport view"></canvas>
+    <div id="hunter-hud"></div>
     <script type="module" src="./main.ts"></script>
   </body>
 </html>

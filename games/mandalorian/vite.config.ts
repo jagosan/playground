@@ -1,9 +1,9 @@
 /**
- * Mandalorian: Nevarro Frontier — Vite configuration (Spec 41 §3 Phase 1).
+ * Frontier Bounty: Dustport — Vite configuration (Spec 41 §3 Phase 1).
  *
  * The browser client lives under `src/client`. `root` is pinned to `src/client`
  * so the entry HTML lands at `dist/index.html` and a static host serves it as the
- * site root. The HUD stylesheet outside the root (`../ui/mando-hud.css`) and the
+ * site root. The HUD stylesheet outside the root (`../ui/hunter-hud.css`) and the
  * shared lunar-frontier sources are whitelisted through `server.fs.allow`.
  *
  * Unlike the Spec 40 smoke-only stub, this is a real production client bundle:

@@ -1,12 +1,12 @@
 /**
- * MandoHUD.ts — Beskar combat HUD (Spec 41 Phase 1 base, Spec 42 Phase 4
+ * HunterHUD.ts — Titanium combat HUD (Spec 41 Phase 1 base, Spec 42 Phase 4
  * TASK-PLAY-089d combat extension).
  *
  * Layout (Spec 42 §3 Phase 4):
  *  - Center reticle: turns amber on enemy hover, flashes white on hitmarker.
- *  - Bottom-left: Beskar Shield & Health bars + `[Q] Whistling Birds` charge.
+ *  - Bottom-left: Titanium Shield & Health bars + `[Q] Micro-Missile Salvo` charge.
  *  - Top-right: Active Bounty Wave / Objective Tracker + enemy counter +
- *    Credits / Beskar ingots.
+ *    Credits / Titanium ingots.
  *  - Touch cluster: `[🔥 FIRE]`, `[✨ BIRDS]`, `[🤝 INTERACT]` buttons.
  *
  * Strict invariants:
@@ -17,17 +17,17 @@
  */
 
 /** Reticle visual state machine driven by the app's hover/hitmarker logic. */
-export type MandoReticleState = 'idle' | 'hover' | 'hit';
+export type HunterReticleState = 'idle' | 'hover' | 'hit';
 
-/** Combat panel snapshot pushed every frame by `MandoApp`. */
-export interface MandoCombatHudData {
+/** Combat panel snapshot pushed every frame by `HunterApp`. */
+export interface HunterCombatHudData {
   health: number;
   maxHealth: number;
-  beskarShield: number;
-  maxBeskarShield: number;
-  /** Remaining Whistling Birds cooldown in seconds (0 == ready). */
+  titaniumShield: number;
+  maxTitaniumShield: number;
+  /** Remaining Micro-Missile Salvo cooldown in seconds (0 == ready). */
   birdsCooldownS: number;
-  /** Full Whistling Birds cooldown in seconds (charge bar scale). */
+  /** Full Micro-Missile Salvo cooldown in seconds (charge bar scale). */
   birdsCooldownTotalS: number;
   /** Objective tracker headline (from `getShootoutObjective().title`). */
   objectiveTitle: string;
@@ -36,8 +36,8 @@ export interface MandoCombatHudData {
   enemiesRemaining: number;
   enemiesTotal: number;
   credits: number;
-  beskarIngots: number;
-  reticle: MandoReticleState;
+  titaniumIngots: number;
+  reticle: HunterReticleState;
   showInteractPrompt: boolean;
   interactText?: string;
   isRespawning?: boolean;
@@ -45,7 +45,7 @@ export interface MandoCombatHudData {
 }
 
 /** M1 traversal HUD data (jetpack panel + landmark checklist). */
-export interface MandoHUDData {
+export interface HunterHUDData {
   jetpackFuel: number;
   altitudeM: number;
   isJetpacking: boolean;
@@ -53,12 +53,12 @@ export interface MandoHUDData {
   landmarks: readonly { id: string; name: string }[];
   /**
    * Spec 41 Phase 2: transient discovery banner text
-   * (e.g. `DISCOVERED: THE CANTINA (1/5)`), or null/omitted to hide it.
+   * (e.g. `DISCOVERED: THE SALOON (1/5)`), or null/omitted to hide it.
    */
   discoveryText?: string | null;
 }
 
-type MandoHUDCallbacks = {
+type HunterHUDCallbacks = {
   onJetpackStart?: () => void;
   onJetpackEnd?: () => void;
   onViewToggle?: () => void;
@@ -75,7 +75,7 @@ type MandoHUDCallbacks = {
 // ============================================================================
 
 /**
- * Whistling Birds charge fraction in [0, 1] (1 = ready to fire).
+ * Micro-Missile Salvo charge fraction in [0, 1] (1 = ready to fire).
  * A non-positive total cooldown means always-ready.
  */
 export function birdsChargeFraction(
@@ -89,7 +89,7 @@ export function birdsChargeFraction(
 }
 
 /** CSS state class for the center reticle (`''` when idle). */
-export function reticleCssClass(state: MandoReticleState): string {
+export function reticleCssClass(state: HunterReticleState): string {
   return state === 'hover' ? 'is-hover' : state === 'hit' ? 'is-hit' : '';
 }
 
@@ -109,7 +109,7 @@ export function barFraction(value: number, max: number): number {
 // HUD WIDGET
 // ============================================================================
 
-export class MandoHUD {
+export class HunterHUD {
   private container: HTMLElement | null;
   private root: HTMLElement | null = null;
   private fuelBar: HTMLElement | null = null;
@@ -119,12 +119,12 @@ export class MandoHUD {
   private discoveryBannerEl: HTMLElement | null = null;
   private jetpackBtn: HTMLElement | null = null;
   private viewBtn: HTMLElement | null = null;
-  private callbacks?: MandoHUDCallbacks;
+  private callbacks?: HunterHUDCallbacks;
 
   // --- Spec 42 Phase 4 combat elements -------------------------------------
   private reticle: HTMLElement | null = null;
   private healthBar: HTMLElement | null = null;
-  private beskarBar: HTMLElement | null = null;
+  private titaniumBar: HTMLElement | null = null;
   private birdsFill: HTMLElement | null = null;
   private birdsLabel: HTMLElement | null = null;
   private objectiveTitleEl: HTMLElement | null = null;
@@ -135,13 +135,13 @@ export class MandoHUD {
   private respawnBannerEl: HTMLElement | null = null;
 
   /** Headless mirrors so wiring can be asserted without any DOM. */
-  private _lastCombat: MandoCombatHudData | null = null;
-  private _lastData: MandoHUDData | null = null;
+  private _lastCombat: HunterCombatHudData | null = null;
+  private _lastData: HunterHUDData | null = null;
   private _hidden = false;
 
   constructor(
     container: HTMLElement | null,
-    callbacks?: MandoHUDCallbacks
+    callbacks?: HunterHUDCallbacks
   ) {
     this.container = container;
     this.callbacks = callbacks;
@@ -164,18 +164,18 @@ export class MandoHUD {
   }
 
   /** Last combat snapshot pushed through `update()` (headless-observable). */
-  public getLastCombat(): MandoCombatHudData | null {
+  public getLastCombat(): HunterCombatHudData | null {
     return this._lastCombat;
   }
 
   /** Last traversal snapshot pushed through `update()`. */
-  public getLastData(): MandoHUDData | null {
+  public getLastData(): HunterHUDData | null {
     return this._lastData;
   }
 
   private createRoot(): void {
     const root = document.createElement('div');
-    root.id = 'mando-hud';
+    root.id = 'hunter-hud';
     root.className = '';
     this.container?.appendChild(root);
     this.root = root;
@@ -185,18 +185,18 @@ export class MandoHUD {
     if (!this.root) return;
 
     const panel = document.createElement('div');
-    panel.className = 'mando-jetpack-panel';
+    panel.className = 'hunter-jetpack-panel';
 
     const fuelContainer = document.createElement('div');
-    fuelContainer.className = 'mando-fuel-bar-container';
+    fuelContainer.className = 'hunter-fuel-bar-container';
 
     this.fuelBar = document.createElement('div');
-    this.fuelBar.className = 'mando-fuel-bar';
+    this.fuelBar.className = 'hunter-fuel-bar';
     this.fuelBar.style.width = '100%';
     fuelContainer.appendChild(this.fuelBar);
 
     this.altitudeReadout = document.createElement('div');
-    this.altitudeReadout.className = 'mando-altitude-readout';
+    this.altitudeReadout.className = 'hunter-altitude-readout';
     this.altitudeReadout.textContent = 'ALT: 0.0m';
 
     panel.appendChild(fuelContainer);
@@ -208,7 +208,7 @@ export class MandoHUD {
     if (!this.root) return;
 
     const container = document.createElement('div');
-    container.className = 'mando-landmarks';
+    container.className = 'hunter-landmarks';
 
     const title = document.createElement('h3');
     title.textContent = 'Landmarks';
@@ -222,7 +222,7 @@ export class MandoHUD {
 
     // Spec 41 Phase 2 — transient landmark discovery banner (center-top).
     this.discoveryBannerEl = document.createElement('div');
-    this.discoveryBannerEl.className = 'mando-discovery-banner is-hidden';
+    this.discoveryBannerEl.className = 'hunter-discovery-banner is-hidden';
     this.root.appendChild(this.discoveryBannerEl);
   }
 
@@ -230,11 +230,11 @@ export class MandoHUD {
     if (!this.root) return;
 
     const hint = document.createElement('div');
-    hint.className = 'mando-controls-hint';
+    hint.className = 'hunter-controls-hint';
 
     hint.innerHTML = `
       <div><strong>WASD</strong>: Move &nbsp; <strong>SPACE</strong>: Jetpack &nbsp; <strong>V</strong>: Toggle HUD</div>
-      <div><strong>LMB/F</strong>: Fire &nbsp; <strong>Q</strong>: Whistling Birds &nbsp; <strong>E</strong>: Interact</div>
+      <div><strong>LMB/F</strong>: Fire &nbsp; <strong>Q</strong>: Micro-Missile Salvo &nbsp; <strong>E</strong>: Interact</div>
     `;
 
     this.root.appendChild(hint);
@@ -246,29 +246,29 @@ export class MandoHUD {
 
     // --- Center reticle -----------------------------------------------------
     const reticle = document.createElement('div');
-    reticle.id = 'mando-reticle';
-    reticle.className = 'mando-reticle';
+    reticle.id = 'hunter-reticle';
+    reticle.className = 'hunter-reticle';
     this.root.appendChild(reticle);
     this.reticle = reticle;
 
-    // --- Bottom-left: health + beskar + birds charge -------------------------
+    // --- Bottom-left: health + titanium + birds charge -------------------------
     const combatPanel = document.createElement('div');
-    combatPanel.className = 'mando-combat-panel';
+    combatPanel.className = 'hunter-combat-panel';
 
-    combatPanel.appendChild(this.createBarRow('mando-health-row', 'mando-health-bar', 'HP'));
-    combatPanel.appendChild(this.createBarRow('mando-beskar-row', 'mando-beskar-bar', 'BESKAR'));
-    this.healthBar = combatPanel.querySelector<HTMLElement>('.mando-health-bar');
-    this.beskarBar = combatPanel.querySelector<HTMLElement>('.mando-beskar-bar');
+    combatPanel.appendChild(this.createBarRow('hunter-health-row', 'hunter-health-bar', 'HP'));
+    combatPanel.appendChild(this.createBarRow('hunter-titanium-row', 'hunter-titanium-bar', 'TITANIUM'));
+    this.healthBar = combatPanel.querySelector<HTMLElement>('.hunter-health-bar');
+    this.titaniumBar = combatPanel.querySelector<HTMLElement>('.hunter-titanium-bar');
 
     const birdsRow = document.createElement('div');
-    birdsRow.className = 'mando-birds-row';
+    birdsRow.className = 'hunter-birds-row';
     this.birdsLabel = document.createElement('span');
-    this.birdsLabel.className = 'mando-birds-label';
-    this.birdsLabel.textContent = '[Q] WHISTLING BIRDS';
+    this.birdsLabel.className = 'hunter-birds-label';
+    this.birdsLabel.textContent = '[Q] MICRO-MISSILE SALVO';
     const birdsContainer = document.createElement('div');
-    birdsContainer.className = 'mando-birds-charge';
+    birdsContainer.className = 'hunter-birds-charge';
     this.birdsFill = document.createElement('div');
-    this.birdsFill.className = 'mando-birds-fill';
+    this.birdsFill.className = 'hunter-birds-fill';
     birdsContainer.appendChild(this.birdsFill);
     birdsRow.appendChild(this.birdsLabel);
     birdsRow.appendChild(birdsContainer);
@@ -278,25 +278,25 @@ export class MandoHUD {
 
     // --- Top-right: bounty wave / objective tracker --------------------------
     const bountyPanel = document.createElement('div');
-    bountyPanel.className = 'mando-bounty-panel';
+    bountyPanel.className = 'hunter-bounty-panel';
 
     this.objectiveTitleEl = document.createElement('div');
-    this.objectiveTitleEl.className = 'mando-objective-title';
-    this.objectiveTitleEl.textContent = 'Bounty Hunters\' Guild';
+    this.objectiveTitleEl.className = 'hunter-objective-title';
+    this.objectiveTitleEl.textContent = 'Bounty Hunters\' Syndicate';
 
     this.enemyCounterEl = document.createElement('div');
-    this.enemyCounterEl.className = 'mando-enemy-counter';
+    this.enemyCounterEl.className = 'hunter-enemy-counter';
     this.enemyCounterEl.textContent = '⚔ 0/0';
 
     const ledgerRow = document.createElement('div');
-    ledgerRow.className = 'mando-ledger-row';
+    ledgerRow.className = 'hunter-ledger-row';
 
     this.creditsEl = document.createElement('span');
-    this.creditsEl.className = 'mando-credits';
+    this.creditsEl.className = 'hunter-credits';
     this.creditsEl.textContent = '💳 0 cr';
 
     this.ingotsEl = document.createElement('span');
-    this.ingotsEl.className = 'mando-ingots';
+    this.ingotsEl.className = 'hunter-ingots';
     this.ingotsEl.textContent = '◆ 0';
 
     ledgerRow.appendChild(this.creditsEl);
@@ -309,13 +309,13 @@ export class MandoHUD {
 
     // --- Interact prompt (bottom center, above touch cluster) ----------------
     this.interactPromptEl = document.createElement('div');
-    this.interactPromptEl.className = 'mando-interact-prompt is-hidden';
+    this.interactPromptEl.className = 'hunter-interact-prompt is-hidden';
     this.interactPromptEl.textContent = '[E] Interact';
     this.root.appendChild(this.interactPromptEl);
 
     // --- Respawn banner (center) ----------------------------------------------
     this.respawnBannerEl = document.createElement('div');
-    this.respawnBannerEl.className = 'mando-respawn-banner is-hidden';
+    this.respawnBannerEl.className = 'hunter-respawn-banner is-hidden';
     this.root.appendChild(this.respawnBannerEl);
   }
 
@@ -325,14 +325,14 @@ export class MandoHUD {
     label: string,
   ): HTMLElement {
     const row = document.createElement('div');
-    row.className = `mando-bar-row ${rowClass}`;
+    row.className = `hunter-bar-row ${rowClass}`;
     const lbl = document.createElement('span');
-    lbl.className = 'mando-bar-label';
+    lbl.className = 'hunter-bar-label';
     lbl.textContent = label;
     const track = document.createElement('div');
-    track.className = 'mando-bar-track';
+    track.className = 'hunter-bar-track';
     const fill = document.createElement('div');
-    fill.className = `mando-bar-fill ${fillClass}`;
+    fill.className = `hunter-bar-fill ${fillClass}`;
     fill.style.width = '100%';
     track.appendChild(fill);
     row.appendChild(lbl);
@@ -344,7 +344,7 @@ export class MandoHUD {
     if (!this.root) return;
 
     const cluster = document.createElement('div');
-    cluster.className = 'mando-touch-cluster right';
+    cluster.className = 'hunter-touch-cluster right';
 
     this.jetpackBtn = this.createTouchButton('[🚀 JET]', () => {
       this.callbacks?.onJetpackStart?.();
@@ -359,22 +359,22 @@ export class MandoHUD {
 
     // Spec 42 Phase 4 combat touch cluster: FIRE / BIRDS / INTERACT.
     const combatCluster = document.createElement('div');
-    combatCluster.className = 'mando-touch-cluster mando-combat-cluster right';
+    combatCluster.className = 'hunter-touch-cluster hunter-combat-cluster right';
 
     const fireBtn = this.createTouchButton('[🔥 FIRE]', () => {
       this.callbacks?.onFire?.();
     });
-    fireBtn.classList.add('mando-fire-btn');
+    fireBtn.classList.add('hunter-fire-btn');
 
     const birdsBtn = this.createTouchButton('[✨ BIRDS]', () => {
       this.callbacks?.onBirds?.();
     });
-    birdsBtn.classList.add('mando-birds-btn');
+    birdsBtn.classList.add('hunter-birds-btn');
 
     const interactBtn = this.createTouchButton('[🤝 INTERACT]', () => {
       this.callbacks?.onInteract?.();
     });
-    interactBtn.classList.add('mando-interact-btn');
+    interactBtn.classList.add('hunter-interact-btn');
 
     combatCluster.appendChild(fireBtn);
     combatCluster.appendChild(birdsBtn);
@@ -384,7 +384,7 @@ export class MandoHUD {
 
   private createTouchButton(label: string, onClick: () => void): HTMLElement {
     const btn = document.createElement('button');
-    btn.className = 'mando-touch-btn';
+    btn.className = 'hunter-touch-btn';
     btn.textContent = label;
     btn.addEventListener('mousedown', (e) => {
       e.preventDefault();
@@ -397,7 +397,7 @@ export class MandoHUD {
     return btn;
   }
 
-  public update(data: MandoHUDData, combat?: MandoCombatHudData): void {
+  public update(data: HunterHUDData, combat?: HunterCombatHudData): void {
     // Headless mirrors first — always updated regardless of DOM presence.
     this._lastData = data;
     if (combat !== undefined) {
@@ -446,7 +446,7 @@ export class MandoHUD {
         li.textContent = landmark.name;
 
         if (data.visitedLandmarks.has(landmark.id)) {
-          li.classList.add('mando-landmark-checked');
+          li.classList.add('hunter-landmark-checked');
         }
 
         this.landmarkList.appendChild(li);
@@ -467,10 +467,10 @@ export class MandoHUD {
     }
   }
 
-  private updateCombat(c: MandoCombatHudData): void {
+  private updateCombat(c: HunterCombatHudData): void {
     // Center reticle: idle / amber hover / white hitmarker flash.
     if (this.reticle) {
-      this.reticle.className = `mando-reticle ${reticleCssClass(c.reticle)}`;
+      this.reticle.className = `hunter-reticle ${reticleCssClass(c.reticle)}`;
     }
 
     // Bottom-left bars.
@@ -478,11 +478,11 @@ export class MandoHUD {
       this.healthBar.style.width = `${barFraction(c.health, c.maxHealth) * 100}%`;
       this.healthBar.classList.toggle('critical', barFraction(c.health, c.maxHealth) < 0.25);
     }
-    if (this.beskarBar) {
-      this.beskarBar.style.width = `${barFraction(c.beskarShield, c.maxBeskarShield) * 100}%`;
+    if (this.titaniumBar) {
+      this.titaniumBar.style.width = `${barFraction(c.titaniumShield, c.maxTitaniumShield) * 100}%`;
     }
 
-    // Whistling Birds charge indicator.
+    // Micro-Missile Salvo charge indicator.
     if (this.birdsFill) {
       const charge = birdsChargeFraction(c.birdsCooldownS, c.birdsCooldownTotalS);
       this.birdsFill.style.width = `${charge * 100}%`;
@@ -491,8 +491,8 @@ export class MandoHUD {
     if (this.birdsLabel) {
       const ready = birdsChargeFraction(c.birdsCooldownS, c.birdsCooldownTotalS) >= 1;
       this.birdsLabel.textContent = ready
-        ? '[Q] WHISTLING BIRDS ✓'
-        : `[Q] WHISTLING BIRDS ${c.birdsCooldownS.toFixed(1)}s`;
+        ? '[Q] MICRO-MISSILE SALVO ✓'
+        : `[Q] MICRO-MISSILE SALVO ${c.birdsCooldownS.toFixed(1)}s`;
     }
 
     // Top-right bounty wave / objective tracker.
@@ -510,7 +510,7 @@ export class MandoHUD {
       this.creditsEl.textContent = `💳 ${formatCreditAmount(c.credits)} cr`;
     }
     if (this.ingotsEl) {
-      this.ingotsEl.textContent = `◆ ${Math.max(0, c.beskarIngots)}`;
+      this.ingotsEl.textContent = `◆ ${Math.max(0, c.titaniumIngots)}`;
     }
 
     // Interact prompt.
@@ -525,7 +525,7 @@ export class MandoHUD {
       this.respawnBannerEl.classList.toggle('is-hidden', !respawning);
       if (respawning) {
         const t = Math.max(0, c.respawnSeconds ?? 0);
-        this.respawnBannerEl.textContent = `RESPAWNING AT GUILD HALL — T-${t.toFixed(1)}s`;
+        this.respawnBannerEl.textContent = `RESPAWNING AT SYNDICATE HALL — T-${t.toFixed(1)}s`;
       }
     }
   }
@@ -555,7 +555,7 @@ export class MandoHUD {
     this.viewBtn = null;
     this.reticle = null;
     this.healthBar = null;
-    this.beskarBar = null;
+    this.titaniumBar = null;
     this.birdsFill = null;
     this.birdsLabel = null;
     this.objectiveTitleEl = null;

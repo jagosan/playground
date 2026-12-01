@@ -1,8 +1,8 @@
 /**
- * Mandalorian: Nevarro Frontier — Grounded Walking & Z-6 Jetpack Flight Physics (Spec 40 §3.1)
+ * Frontier Bounty: Dustport — Grounded Walking & Twin-Nozzle Rocket Pack Flight Physics (Spec 40 §3.1)
  *
  * Phase 1: Deterministic, NullEngine-safe physics subsystem with terrestrial
- * 9.81 m/s² gravity (never 1.62 lunar bounding), Z-6 jetpack climb/hover/air-steering,
+ * 9.81 m/s² gravity (never 1.62 lunar bounding), Twin-Nozzle rocket pack climb/hover/air-steering,
  * fuel consumption & grounded recharge after 0.35s cooldown, soft altitude ceiling,
  * and AABB/cylinder building wall & walkable rooftop collision.
  *
@@ -17,8 +17,8 @@
 // CONSTANTS (Spec 40 §3.1)
 // ============================================================================
 
-/** Terrestrial/Nevarro gravity: 9.81 m/s² (never 1.62 lunar gravity). */
-export const MANDO_GRAVITY = 9.81;
+/** Terrestrial/Dustport gravity: 9.81 m/s² (never 1.62 lunar gravity). */
+export const HUNTER_GRAVITY = 9.81;
 
 /** Grounded walking speed (m/s). */
 export const WALK_SPEED = 4.5;
@@ -66,17 +66,17 @@ export const JETPACK_COOLDOWN_TIME = JETPACK_RECHARGE_COOLDOWN_S;
 export const JETPACK_MAX_ALTITUDE_M = 65.0;
 
 /** Character horizontal collision capsule radius (m). */
-export const MANDO_COLLISION_RADIUS_M = 0.45;
+export const HUNTER_COLLISION_RADIUS_M = 0.45;
 
 /** Maximum walkable step-up height onto curbs/low steps without blocking as a wall (m). */
-export const MANDO_STEP_UP_HEIGHT_M = 0.55;
+export const HUNTER_STEP_UP_HEIGHT_M = 0.55;
 
 // ============================================================================
 // TYPES & INTERFACES
 // ============================================================================
 
-/** Physics state for the Mandalorian character (Spec 40 §3.1). */
-export interface MandoPhysicsState {
+/** Physics state for the Bounty Hunter character (Spec 40 §3.1). */
+export interface HunterPhysicsState {
   /** World X coordinate (meters). */
   x: number;
   /** World Y coordinate (meters, horizontal plane). */
@@ -93,7 +93,7 @@ export interface MandoPhysicsState {
   heading: number;
   /** True when boots are planted on terrain or a walkable structure roof/deck. */
   isGrounded: boolean;
-  /** True when Z-6 jetpack thrusters are actively firing. */
+  /** True when Twin-Nozzle rocket pack thrusters are actively firing. */
   isJetpacking: boolean;
   /** Remaining jetpack fuel in [0, JETPACK_FUEL_MAX]. */
   jetpackFuel: number;
@@ -101,18 +101,18 @@ export interface MandoPhysicsState {
   stridePhase: number;
   /** Normalized horizontal speed ratio (0 when idle, 1 at WALK_SPEED, >1 when sprinting/flying). */
   speedRatio: number;
-  /** ID of the building/roof/pad Mando is currently standing on, or null on open terrain. */
+  /** ID of the building/roof/pad Hunter is currently standing on, or null on open terrain. */
   standingOnStructureId: string | null;
   /** Internal cooldown timer (seconds) before grounded fuel recharge starts. */
   jetpackCooldownTimer?: number;
 }
 
 /**
- * Input command state for `stepMandoPhysics` and `MandoPhysics.update`.
+ * Input command state for `stepHunterPhysics` and `HunterPhysics.update`.
  * Supports both canonical `jetpack` boolean and `jetpackHold` / `jetpackPress` aliases,
  * as well as camera-relative (`moveX`/`moveY` or `forward`/`strafe`) movement vectors.
  */
-export interface MandoInputState {
+export interface HunterInputState {
   /** Forward/backward movement intent in [-1, 1] (+1 forward). */
   forward?: number;
   /** Strafe right/left movement intent in [-1, 1] (+1 right / +Y when heading=0). */
@@ -133,11 +133,11 @@ export interface MandoInputState {
   jetpackHold?: boolean;
 }
 
-/** Alias for compatibility with callers importing `MandoInput`. */
-export type MandoInput = MandoInputState;
+/** Alias for compatibility with callers importing `HunterInput`. */
+export type HunterInput = HunterInputState;
 
 /** Axis-aligned bounding box structure collider with optional walkable roof. */
-export interface MandoAabbCollider {
+export interface HunterAabbCollider {
   kind: 'aabb';
   id: string;
   minX: number;
@@ -153,7 +153,7 @@ export interface MandoAabbCollider {
 }
 
 /** Vertical cylinder structure collider with optional walkable roof/deck. */
-export interface MandoCylinderCollider {
+export interface HunterCylinderCollider {
   kind: 'cylinder';
   id: string;
   x: number;
@@ -167,7 +167,7 @@ export interface MandoCylinderCollider {
   walkableRoof?: boolean;
 }
 
-export type MandoStructureCollider = MandoAabbCollider | MandoCylinderCollider;
+export type HunterStructureCollider = HunterAabbCollider | HunterCylinderCollider;
 
 /** Result of querying the floor/rooftop elevation beneath `(x, y, currentZ)`. */
 export interface SurfaceSample {
@@ -196,12 +196,12 @@ export interface WallCollisionResolution {
 export interface SurfaceQueryObject {
   /** Sample floor/rooftop elevation at `(x, y)` given character feet at `currentZ`. */
   sampleFloor?: (x: number, y: number, currentZ: number) => SurfaceSample;
-  /** Alias for `sampleFloor` matching `NevarroTown.querySurface`. */
+  /** Alias for `sampleFloor` matching `DustportTown.querySurface`. */
   querySurface?: (x: number, y: number, currentZ: number) => SurfaceSample;
   /** Base terrain heightfield sampler `(x, y) => z`. */
   groundAt?: (x: number, y: number) => number;
   /** Optional list of building/pad AABB & cylinder colliders for wall push-out & rooftop floors. */
-  colliders?: readonly MandoStructureCollider[];
+  colliders?: readonly HunterStructureCollider[];
   /** Optional custom horizontal wall push-out resolver. */
   resolveWalls?: (
     x: number,
@@ -217,14 +217,14 @@ export type SurfaceQueryFn = (x: number, y: number, currentZ: number) => Surface
 
 export type SurfaceQuery = SurfaceQueryFn | SurfaceQueryObject;
 
-/** Options for the stateful `MandoPhysics` class wrapper. */
-export interface MandoPhysicsOptions {
+/** Options for the stateful `HunterPhysics` class wrapper. */
+export interface HunterPhysicsOptions {
   /** Ground elevation sampler `(x, y) => z`. */
   groundElevation?: (x: number, y: number) => number;
   /** Full surface/rooftop/wall query provider. */
   surfaceQuery?: SurfaceQuery;
   /** Optional list of structure colliders. */
-  colliders?: readonly MandoStructureCollider[];
+  colliders?: readonly HunterStructureCollider[];
   /** Default structure ID when standing on base terrain (default `null`). */
   structureId?: string | null;
 }
@@ -244,11 +244,11 @@ export function wrapRadians(angle: number): number {
 }
 
 /**
- * Create a clean initial `MandoPhysicsState`.
+ * Create a clean initial `HunterPhysicsState`.
  */
-export function createInitialMandoState(
-  overrides: Partial<MandoPhysicsState> = {},
-): MandoPhysicsState {
+export function createInitialHunterState(
+  overrides: Partial<HunterPhysicsState> = {},
+): HunterPhysicsState {
   return {
     x: overrides.x ?? 0,
     y: overrides.y ?? 0,
@@ -275,7 +275,7 @@ export function createInitialMandoState(
 function isPointOnColliderFootprint(
   x: number,
   y: number,
-  col: MandoStructureCollider,
+  col: HunterStructureCollider,
   margin: number = 0.15,
 ): boolean {
   if (col.kind === 'aabb') {
@@ -336,8 +336,8 @@ export function evaluateSurfaceSample(
       const col = colliders[i];
       if (!col || col.walkableRoof === false) continue;
       // Character can stand on roof if they are at/above the roof (within step-up tolerance).
-      if (currentZ + MANDO_STEP_UP_HEIGHT_M >= col.topZ) {
-        if (isPointOnColliderFootprint(x, y, col, MANDO_COLLISION_RADIUS_M * 0.5)) {
+      if (currentZ + HUNTER_STEP_UP_HEIGHT_M >= col.topZ) {
+        if (isPointOnColliderFootprint(x, y, col, HUNTER_COLLISION_RADIUS_M * 0.5)) {
           if (col.topZ >= floorZ) {
             floorZ = col.topZ;
             structureId = col.id;
@@ -352,8 +352,8 @@ export function evaluateSurfaceSample(
 
 /**
  * Push character `(x, y)` horizontally out of any AABB or cylinder structure collider
- * whose wall spans vertically above `currentZ + MANDO_STEP_UP_HEIGHT_M`.
- * If `currentZ` is at or above `col.topZ - MANDO_STEP_UP_HEIGHT_M`, Mando passes
+ * whose wall spans vertically above `currentZ + HUNTER_STEP_UP_HEIGHT_M`.
+ * If `currentZ` is at or above `col.topZ - HUNTER_STEP_UP_HEIGHT_M`, Hunter passes
  * cleanly over the rooftop!
  */
 export function resolveStructureWallCollisions(
@@ -362,8 +362,8 @@ export function resolveStructureWallCollisions(
   currentZ: number,
   vx: number,
   vy: number,
-  colliders: readonly MandoStructureCollider[] | undefined,
-  radius: number = MANDO_COLLISION_RADIUS_M,
+  colliders: readonly HunterStructureCollider[] | undefined,
+  radius: number = HUNTER_COLLISION_RADIUS_M,
 ): WallCollisionResolution {
   let rx = x;
   let ry = y;
@@ -379,9 +379,9 @@ export function resolveStructureWallCollisions(
     const col = colliders[i];
     if (!col) continue;
     const baseZ = col.baseZ ?? -100;
-    // Only collide horizontally with walls when Mando's feet are below the roof top
+    // Only collide horizontally with walls when Hunter's feet are below the roof top
     // (minus step-up allowance) and above the structure base.
-    if (currentZ < baseZ - 2.0 || currentZ >= col.topZ - MANDO_STEP_UP_HEIGHT_M) {
+    if (currentZ < baseZ - 2.0 || currentZ >= col.topZ - HUNTER_STEP_UP_HEIGHT_M) {
       continue;
     }
 
@@ -438,14 +438,14 @@ export function resolveStructureWallCollisions(
 }
 
 // ============================================================================
-// CORE STEP FUNCTION (Spec 40 §3.1 `stepMandoPhysics`)
+// CORE STEP FUNCTION (Spec 40 §3.1 `stepHunterPhysics`)
 // ============================================================================
 
 /**
- * Advance `MandoPhysicsState` by `dt` seconds (mutates `state` in place and returns it).
+ * Advance `HunterPhysicsState` by `dt` seconds (mutates `state` in place and returns it).
  *
  * Enforces Spec 40 §3.1 invariants:
- * 1. Standard terrestrial/Nevarro gravity `MANDO_GRAVITY = 9.81 m/s²`.
+ * 1. Standard terrestrial/Dustport gravity `HUNTER_GRAVITY = 9.81 m/s²`.
  * 2. Zero Lunar Bounding: walking/sprinting on the ground NEVER applies vertical jump
  *    impulses; `z` stays clamped to `floorZ` whenever `vz <= 0` and jetpack is off.
  * 3. Holding Jetpack with `jetpackFuel > 0` ignites thrusters (`JETPACK_THRUST = 18.5 m/s²`,
@@ -453,14 +453,14 @@ export function resolveStructureWallCollisions(
  *    `13.5 m/s` XY and `9.0 m/s` climb VZ, and respects the `65.0 m` soft altitude ceiling.
  * 4. Landing on terrain or a walkable rooftop recharges fuel at `35.0/s` after a `0.35s` cooldown.
  */
-export function stepMandoPhysics(
-  state: MandoPhysicsState,
-  input: MandoInputState,
+export function stepHunterPhysics(
+  state: HunterPhysicsState,
+  input: HunterInputState,
   dt: number,
   surfaceQuery?: SurfaceQuery,
   defaultGroundFn: (x: number, y: number) => number = () => 0,
   defaultStructureId: string | null = null,
-): MandoPhysicsState {
+): HunterPhysicsState {
   if (!(dt > 0) || !Number.isFinite(dt)) {
     return state;
   }
@@ -552,8 +552,8 @@ export function stepMandoPhysics(
     cooldown = JETPACK_RECHARGE_COOLDOWN_S;
 
     // Apply upward jetpack thrust during the active burn window, plus gravity over full stepDt
-    // Net vertical acceleration while burning: (JETPACK_THRUST - MANDO_GRAVITY) = +8.69 m/s²
-    state.vz += JETPACK_THRUST * burnDt - MANDO_GRAVITY * stepDt;
+    // Net vertical acceleration while burning: (JETPACK_THRUST - HUNTER_GRAVITY) = +8.69 m/s²
+    state.vz += JETPACK_THRUST * burnDt - HUNTER_GRAVITY * stepDt;
 
     // Soft altitude ceiling damper above local terrain (JETPACK_MAX_ALTITUDE_M = 65.0m)
     const ceilingZ = preSurface.terrainZ + JETPACK_MAX_ALTITUDE_M;
@@ -631,7 +631,7 @@ export function stepMandoPhysics(
     }
 
     // Apply terrestrial gravity (9.81 m/s²)
-    state.vz = Math.max(-JETPACK_MAX_FALL_VZ, state.vz - MANDO_GRAVITY * stepDt);
+    state.vz = Math.max(-JETPACK_MAX_FALL_VZ, state.vz - HUNTER_GRAVITY * stepDt);
   }
 
   // 3. Integrate Position & Resolve Building Wall Push-Out
@@ -655,7 +655,7 @@ export function stepMandoPhysics(
         Math.max(prevZ, nextZ),
         state.vx,
         state.vy,
-        MANDO_COLLISION_RADIUS_M,
+        HUNTER_COLLISION_RADIUS_M,
       );
       nextX = res.x;
       nextY = res.y;
@@ -669,7 +669,7 @@ export function stepMandoPhysics(
         state.vx,
         state.vy,
         surfaceQuery.colliders,
-        MANDO_COLLISION_RADIUS_M,
+        HUNTER_COLLISION_RADIUS_M,
       );
       nextX = res.x;
       nextY = res.y;
@@ -692,9 +692,9 @@ export function stepMandoPhysics(
   );
 
   // If walking on the ground and stepping onto a gentle downward slope (within step height)
-  // while not jetpacking, keep Mando planted on the surface rather than micro-hopping.
+  // while not jetpacking, keep Hunter planted on the surface rather than micro-hopping.
   const slopeFollowTolerance =
-    state.isGrounded && !state.isJetpacking ? MANDO_STEP_UP_HEIGHT_M : 0;
+    state.isGrounded && !state.isJetpacking ? HUNTER_STEP_UP_HEIGHT_M : 0;
 
   if (!state.isJetpacking && state.vz <= 0 && nextZ <= postSurface.floorZ + slopeFollowTolerance) {
     state.z = postSurface.floorZ;
@@ -745,18 +745,18 @@ export function stepMandoPhysics(
 }
 
 // ============================================================================
-// CLASS WRAPPER (`MandoPhysics`)
+// CLASS WRAPPER (`HunterPhysics`)
 // ============================================================================
 
-export class MandoPhysics {
-  private state: MandoPhysicsState;
+export class HunterPhysics {
+  private state: HunterPhysicsState;
   private groundElevation: (x: number, y: number) => number;
   private surfaceQuery: SurfaceQuery | undefined;
   private defaultStructureId: string | null;
 
   constructor(
-    options: MandoPhysicsOptions = {},
-    initialState?: Partial<MandoPhysicsState>,
+    options: HunterPhysicsOptions = {},
+    initialState?: Partial<HunterPhysicsState>,
   ) {
     this.groundElevation = options.groundElevation ?? (() => 0);
     this.defaultStructureId =
@@ -782,7 +782,7 @@ export class MandoPhysics {
       this.defaultStructureId,
     );
 
-    this.state = createInitialMandoState({
+    this.state = createInitialHunterState({
       x: startX,
       y: startY,
       z: initialFloor.floorZ,
@@ -790,8 +790,8 @@ export class MandoPhysics {
     });
   }
 
-  public update(dt: number, input: MandoInputState): MandoPhysicsState {
-    stepMandoPhysics(
+  public update(dt: number, input: HunterInputState): HunterPhysicsState {
+    stepHunterPhysics(
       this.state,
       input,
       dt,
@@ -802,11 +802,11 @@ export class MandoPhysics {
     return this.getState();
   }
 
-  public getState(): MandoPhysicsState {
+  public getState(): HunterPhysicsState {
     return { ...this.state };
   }
 
-  public setState(patch: Partial<MandoPhysicsState>): void {
+  public setState(patch: Partial<HunterPhysicsState>): void {
     this.state = {
       ...this.state,
       ...patch,
@@ -866,10 +866,10 @@ export function crateredTerrainElevation(x: number, y: number): number {
 }
 
 export function createTestPhysics(
-  options: MandoPhysicsOptions = {},
-  initialState?: Partial<MandoPhysicsState>,
-): MandoPhysics {
-  return new MandoPhysics(
+  options: HunterPhysicsOptions = {},
+  initialState?: Partial<HunterPhysicsState>,
+): HunterPhysics {
+  return new HunterPhysics(
     { groundElevation: flatGroundElevation, ...options },
     initialState,
   );

@@ -1,5 +1,5 @@
 /**
- * MandoAudioSystem.ts — NullEngine-safe procedural Web Audio synthesizer
+ * HunterAudioSystem.ts — NullEngine-safe procedural Web Audio synthesizer
  * (Spec 42 §3 Phase 4 / TASK-PLAY-089d).
  *
  * Zero external MP3/WAV assets: every voice is synthesized from oscillators,
@@ -9,9 +9,9 @@
  * Five combat voices required by Spec 42:
  *  1. `playBlasterBolt()`     — iconic crisp Star-Wars-inspired blaster "pew"
  *                              (falling saw sweep + high-passed noise crack).
- *  2. `playBeskarDeflect()`   — metallic Beskar deflection ping (inharmonic
+ *  2. `playTitaniumDeflect()`   — metallic Titanium deflection ping (inharmonic
  *                              high-partial sine bell with fast ring decay).
- *  3. `playWhistlingBirds()`  — ascending harmonic trill (3 sines sweeping up,
+ *  3. `playMicroMissileSalvo()`  — ascending harmonic trill (3 sines sweeping up,
  *                              square-LFO amplitude tremolo).
  *  4. `playTrooperDefeat()`   — trooper defeat thud (bass drop + body-crump noise).
  *  5. `playForgeAnvil()`      — Forge anvil clang (strike noise burst +
@@ -27,10 +27,10 @@
  */
 
 /** The five Spec 42 combat voices tracked by the canonical 5-key ledger. */
-export type MandoCombatVoiceName =
+export type HunterCombatVoiceName =
   | 'blaster_bolt'
-  | 'beskar_deflect'
-  | 'whistling_birds'
+  | 'titanium_deflect'
+  | 'micro_missiles'
   | 'trooper_defeat'
   | 'forge_anvil';
 
@@ -39,10 +39,10 @@ export type MandoCombatVoiceName =
  * (Spec 41 Phase 2 landmark discovery) is mirrored in the per-voice play
  * counter map but deliberately kept out of the fixed 5-key combat ledger.
  */
-export type MandoVoiceName = MandoCombatVoiceName | 'discovery_chime';
+export type HunterVoiceName = HunterCombatVoiceName | 'discovery_chime';
 
 /** Physics state subset the audio system may react to (jetpack hum hook). */
-export interface MandoAudioPhysicsState {
+export interface HunterAudioPhysicsState {
   isGrounded: boolean;
   jetpackFuel: number;
 }
@@ -51,7 +51,7 @@ export interface MandoAudioPhysicsState {
  * Spec 42 voice synthesis constants. Exported so smoke suites can assert the
  * documented voice composition without touching an AudioContext.
  */
-export const MANDO_AUDIO_VOICES = {
+export const HUNTER_AUDIO_VOICES = {
   blaster_bolt: {
     kind: 'saw-sweep',
     startFreq: 1150,
@@ -60,12 +60,12 @@ export const MANDO_AUDIO_VOICES = {
     lowpassHz: 3000,
     noiseCrackS: 0.03,
   },
-  beskar_deflect: {
+  titanium_deflect: {
     kind: 'metallic-ping',
     partialsHz: [2500, 3950, 5300],
     durationS: 0.5,
   },
-  whistling_birds: {
+  micro_missiles: {
     kind: 'ascending-trill',
     baseFreqs: [660, 780, 990],
     sweepMultiplier: 2.6,
@@ -94,15 +94,15 @@ export const MANDO_AUDIO_VOICES = {
   },
 } as const;
 
-export class MandoAudioSystem {
+export class HunterAudioSystem {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
   private sfxGain: GainNode | null = null;
   private isInitialized = false;
 
   /** Headless playback ledger (always maintained, audio device or not). */
-  private readonly _playCounts: Map<MandoVoiceName, number> = new Map();
-  private _lastSound: MandoVoiceName | null = null;
+  private readonly _playCounts: Map<HunterVoiceName, number> = new Map();
+  private _lastSound: HunterVoiceName | null = null;
 
   constructor() {
     const Ctor = resolveAudioContextCtor();
@@ -137,12 +137,12 @@ export class MandoAudioSystem {
   }
 
   /** Most recent voice played (headless-observable wiring signal). */
-  public get lastSound(): MandoVoiceName | null {
+  public get lastSound(): HunterVoiceName | null {
     return this._lastSound;
   }
 
   /** Number of times a voice has been triggered (0 if never). */
-  public getPlayCount(voice: MandoVoiceName): number {
+  public getPlayCount(voice: HunterVoiceName): number {
     return this._playCounts.get(voice) ?? 0;
   }
 
@@ -150,11 +150,11 @@ export class MandoAudioSystem {
    * Snapshot of the five combat voices ledger (Spec 42). Discovery and other
    * utility voices are counted via `getPlayCount(name)` but not in this map.
    */
-  public getPlayLedger(): Record<MandoCombatVoiceName, number> {
+  public getPlayLedger(): Record<HunterCombatVoiceName, number> {
     return {
       blaster_bolt: this.getPlayCount('blaster_bolt'),
-      beskar_deflect: this.getPlayCount('beskar_deflect'),
-      whistling_birds: this.getPlayCount('whistling_birds'),
+      titanium_deflect: this.getPlayCount('titanium_deflect'),
+      micro_missiles: this.getPlayCount('micro_missiles'),
       trooper_defeat: this.getPlayCount('trooper_defeat'),
       forge_anvil: this.getPlayCount('forge_anvil'),
     };
@@ -189,7 +189,7 @@ export class MandoAudioSystem {
     const ctx = this._live();
     if (!ctx || !this.sfxGain) return;
     const t0 = ctx.currentTime;
-    const spec = MANDO_AUDIO_VOICES.blaster_bolt;
+    const spec = HUNTER_AUDIO_VOICES.blaster_bolt;
 
     const osc = ctx.createOscillator();
     osc.type = 'sawtooth';
@@ -219,15 +219,15 @@ export class MandoAudioSystem {
   }
 
   /**
-   * Metallic Beskar deflection ping: three inharmonic high sine partials
+   * Metallic Titanium deflection ping: three inharmonic high sine partials
    * (2500/3950/5300 Hz) with a fast attack and long shimmering decay.
    */
-  playBeskarDeflect(): void {
-    this._record('beskar_deflect');
+  playTitaniumDeflect(): void {
+    this._record('titanium_deflect');
     const ctx = this._live();
     if (!ctx || !this.sfxGain) return;
     const t0 = ctx.currentTime;
-    const spec = MANDO_AUDIO_VOICES.beskar_deflect;
+    const spec = HUNTER_AUDIO_VOICES.titanium_deflect;
 
     const env = ctx.createGain();
     env.gain.setValueAtTime(1e-4, t0);
@@ -253,15 +253,15 @@ export class MandoAudioSystem {
   }
 
   /**
-   * Whistling Birds launch: three sines ascending ×2.6 over 0.55 s, amplitude
+   * Micro-Missile Salvo launch: three sines ascending ×2.6 over 0.55 s, amplitude
    * tremolo from a 26 Hz square LFO — the micro-missile flock "trill".
    */
-  playWhistlingBirds(): void {
-    this._record('whistling_birds');
+  playMicroMissileSalvo(): void {
+    this._record('micro_missiles');
     const ctx = this._live();
     if (!ctx || !this.sfxGain) return;
     const t0 = ctx.currentTime;
-    const spec = MANDO_AUDIO_VOICES.whistling_birds;
+    const spec = HUNTER_AUDIO_VOICES.micro_missiles;
 
     const bus = ctx.createGain();
     bus.gain.setValueAtTime(1e-4, t0);
@@ -307,7 +307,7 @@ export class MandoAudioSystem {
     const ctx = this._live();
     if (!ctx || !this.sfxGain) return;
     const t0 = ctx.currentTime;
-    const spec = MANDO_AUDIO_VOICES.trooper_defeat;
+    const spec = HUNTER_AUDIO_VOICES.trooper_defeat;
 
     const osc = ctx.createOscillator();
     osc.type = 'sine';
@@ -332,7 +332,7 @@ export class MandoAudioSystem {
   }
 
   /**
-   * Armorer's Forge anvil clang: 20 ms strike noise burst into four inharmonic
+   * Alloy Foundry anvil clang: 20 ms strike noise burst into four inharmonic
    * metallic partials (ratios 1 / 2.41 / 3.76 / 6.85 over 320 Hz) with a long
    * ringing decay.
    */
@@ -341,7 +341,7 @@ export class MandoAudioSystem {
     const ctx = this._live();
     if (!ctx || !this.sfxGain) return;
     const t0 = ctx.currentTime;
-    const spec = MANDO_AUDIO_VOICES.forge_anvil;
+    const spec = HUNTER_AUDIO_VOICES.forge_anvil;
 
     this._noiseBurst(ctx, this.sfxGain, {
       at: t0,
@@ -388,7 +388,7 @@ export class MandoAudioSystem {
     const ctx = this._live();
     if (!ctx || !this.sfxGain) return;
     const t0 = ctx.currentTime;
-    const spec = MANDO_AUDIO_VOICES.discovery_chime;
+    const spec = HUNTER_AUDIO_VOICES.discovery_chime;
 
     const bellGains = [0.5, 0.42, 0.36];
     for (let i = 0; i < spec.partialsHz.length; i++) {
@@ -422,7 +422,7 @@ export class MandoAudioSystem {
   }
 
   /** Per-frame hook for physics-reactive audio (jetpack hum, future music). */
-  update(_state: MandoAudioPhysicsState): void {
+  update(_state: HunterAudioPhysicsState): void {
     if (!this.ctx || !this.masterGain) return;
     // Reserved: jetpack thruster hum modulation based on physics state.
   }
@@ -441,7 +441,7 @@ export class MandoAudioSystem {
   // INTERNAL HELPERS
   // ==========================================================================
 
-  private _record(voice: MandoVoiceName): void {
+  private _record(voice: HunterVoiceName): void {
     this._playCounts.set(voice, this.getPlayCount(voice) + 1);
     this._lastSound = voice;
   }

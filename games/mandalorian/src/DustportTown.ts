@@ -1,25 +1,25 @@
 /**
- * Mandalorian: Nevarro Frontier — Town Layout & Building Colliders (Spec 40 §4.1)
+ * Frontier Bounty: Dustport — Town Layout & Building Colliders (Spec 40 §4.1)
  *
  * Defines the core town structures with walkable rooftops for physics collision:
  * - Central Plaza at `(0, 0)` with stone pad and glowing brazier
- * - The Cantina at `(24, 18)` with adobe/mudbrick dome, archway, warm amber glow, awning, walkable flat rooftop terrace (`roofZ = 5.2`)
- * - Bounty Hunters' Guild Hall at `(-26, 16)` with stepped stone hall, columns, walkable upper balcony/roof (`roofZ = 6.5`)
- * - The Armorer's Forge at `(-22, -24)` with basalt alcove, glowing orange crucible/anvil, Beskar ingot stacks
+ * - Frontier Saloon at `(24, 18)` with adobe/mudbrick dome, archway, warm amber glow, awning, walkable flat rooftop terrace (`roofZ = 5.2`)
+ * - Bounty Syndicate Hall at `(-26, 16)` with stepped stone hall, columns, walkable upper balcony/roof (`roofZ = 6.5`)
+ * - The Alloy Foundry at `(-22, -24)` with basalt alcove, glowing orange crucible/anvil, Titanium ingot stacks
  * - Market Bazaar stalls at `(18, -22)`, `(6, 26)`, `(-8, -28)` with colorful terracotta/ochre canopies, crates, 3 tall moisture vaporator spires (`z = 9m`)
  * - Durasteel Landing Pad at `(58, -10)` (`R = 14m, roofZ = 1.2m`) with perimeter lights
  *
  * Strict Invariants:
  * - Pure procedural code (100% NullEngine-safe, zero DOM/canvas/GLB dependencies)
  * - TypeScript strict compliance (verbatimModuleSyntax, import type, noUncheckedIndexedAccess)
- * - All building colliders use `MandoStructureCollider` interface for AABB/cylinder wall push-out
+ * - All building colliders use `HunterStructureCollider` interface for AABB/cylinder wall push-out
  */
 
 // ============================================================================
-// TYPES & INTERFACES (imported from MandoPhysics)
+// TYPES & INTERFACES (imported from HunterPhysics)
 // ============================================================================
 
-import type { MandoAabbCollider, MandoCylinderCollider, MandoStructureCollider } from './MandoPhysics.ts';
+import type { HunterAabbCollider, HunterCylinderCollider, HunterStructureCollider } from './HunterPhysics.ts';
 
 // ============================================================================
 // CONSTANTS
@@ -67,11 +67,11 @@ export interface CentralPlaza {
 }
 
 /**
- * The Cantina - Adobe/mudbrick dome structure with archway, warm amber glow,
+ * Frontier Saloon - Adobe/mudbrick dome structure with archway, warm amber glow,
  * awning, and walkable flat rooftop terrace.
  */
-export interface Cantina {
-  kind: 'cantina';
+export interface Saloon {
+  kind: 'saloon';
   id: string;
   /** Center X coordinate (meters). */
   x: number;
@@ -90,10 +90,10 @@ export interface Cantina {
 }
 
 /**
- * Bounty Hunters' Guild Hall - Stepped stone hall with columns and walkable upper balcony/roof.
+ * Bounty Syndicate Hall - Stepped stone hall with columns and walkable upper balcony/roof.
  */
-export interface GuildHall {
-  kind: 'guild-hall';
+export interface SyndicateHall {
+  kind: 'syndicate-hall';
   id: string;
   /** Center X coordinate (meters). */
   x: number;
@@ -112,7 +112,7 @@ export interface GuildHall {
 }
 
 /**
- * The Armorer's Forge - Basalt alcove with glowing orange crucible/anvil and Beskar ingot stacks.
+ * The Alloy Foundry - Basalt alcove with glowing orange crucible/anvil and Titanium ingot stacks.
  */
 export interface ArmoryForge {
   kind: 'forge';
@@ -187,7 +187,7 @@ export interface DurasteelLandingPad {
  * Generate AABB collider for Central Plaza stone pad.
  * The plaza is flat and walkable at `padElevation`.
  */
-export function createPlazaCollider(plaza: CentralPlaza): MandoAabbCollider {
+export function createPlazaCollider(plaza: CentralPlaza): HunterAabbCollider {
   const halfSize = plaza.radius;
   return {
     kind: 'aabb',
@@ -203,44 +203,44 @@ export function createPlazaCollider(plaza: CentralPlaza): MandoAabbCollider {
 }
 
 /**
- * Generate cylinder collider for The Cantina building with walkable rooftop.
+ * Generate cylinder collider for Frontier Saloon building with walkable rooftop.
  */
-export function createCantinaCollider(cantina: Cantina): MandoCylinderCollider {
+export function createSaloonCollider(saloon: Saloon): HunterCylinderCollider {
   return {
     kind: 'cylinder',
-    id: cantina.id,
-    x: cantina.x,
-    y: cantina.y,
-    radius: cantina.radius,
+    id: saloon.id,
+    x: saloon.x,
+    y: saloon.y,
+    radius: saloon.radius,
     baseZ: 0,
-    topZ: cantina.roofZ,
+    topZ: saloon.roofZ,
     walkableRoof: true,
   };
 }
 
 /**
- * Generate AABB collider for Bounty Hunters' Guild Hall with walkable roof.
+ * Generate AABB collider for Bounty Syndicate Hall with walkable roof.
  */
-export function createGuildHallCollider(guildHall: GuildHall): MandoAabbCollider {
-  const halfWidth = guildHall.width / 2;
-  const halfDepth = guildHall.depth / 2;
+export function createSyndicateHallCollider(syndicateHall: SyndicateHall): HunterAabbCollider {
+  const halfWidth = syndicateHall.width / 2;
+  const halfDepth = syndicateHall.depth / 2;
   return {
     kind: 'aabb',
-    id: guildHall.id,
-    minX: guildHall.x - halfWidth,
-    maxX: guildHall.x + halfWidth,
-    minY: guildHall.y - halfDepth,
-    maxY: guildHall.y + halfDepth,
+    id: syndicateHall.id,
+    minX: syndicateHall.x - halfWidth,
+    maxX: syndicateHall.x + halfWidth,
+    minY: syndicateHall.y - halfDepth,
+    maxY: syndicateHall.y + halfDepth,
     baseZ: 0,
-    topZ: guildHall.roofZ,
+    topZ: syndicateHall.roofZ,
     walkableRoof: true,
   };
 }
 
 /**
- * Generate cylinder collider for The Armorer's Forge.
+ * Generate cylinder collider for The Alloy Foundry.
  */
-export function createForgeCollider(forge: ArmoryForge): MandoCylinderCollider {
+export function createForgeCollider(forge: ArmoryForge): HunterCylinderCollider {
   return {
     kind: 'cylinder',
     id: forge.id,
@@ -256,7 +256,7 @@ export function createForgeCollider(forge: ArmoryForge): MandoCylinderCollider {
 /**
  * Generate cylinder collider for Market Bazaar stall with walkable canopy (for jump-up).
  */
-export function createMarketStallCollider(stall: MarketStall): MandoCylinderCollider {
+export function createMarketStallCollider(stall: MarketStall): HunterCylinderCollider {
   return {
     kind: 'cylinder',
     id: stall.id,
@@ -272,7 +272,7 @@ export function createMarketStallCollider(stall: MarketStall): MandoCylinderColl
 /**
  * Generate cylinder collider for Moisture Vaporator Spire.
  */
-export function createVaporatorCollider(spire: VaporatorSpire): MandoCylinderCollider {
+export function createVaporatorCollider(spire: VaporatorSpire): HunterCylinderCollider {
   return {
     kind: 'cylinder',
     id: spire.id,
@@ -288,7 +288,7 @@ export function createVaporatorCollider(spire: VaporatorSpire): MandoCylinderCol
 /**
  * Generate cylinder collider for Durasteel Landing Pad with walkable pad.
  */
-export function createLandingPadCollider(pad: DurasteelLandingPad): MandoCylinderCollider {
+export function createLandingPadCollider(pad: DurasteelLandingPad): HunterCylinderCollider {
   return {
     kind: 'cylinder',
     id: pad.id,
@@ -305,19 +305,19 @@ export function createLandingPadCollider(pad: DurasteelLandingPad): MandoCylinde
 // TOWN DEFINITION
 // ============================================================================
 
-/** Complete Nevarro town definition with all structures. */
-export interface NevarroTown {
+/** Complete Dustport town definition with all structures. */
+export interface DustportTown {
   centralPlaza: CentralPlaza;
-  cantina: Cantina;
-  guildHall: GuildHall;
+  saloon: Saloon;
+  syndicateHall: SyndicateHall;
   armoryForge: ArmoryForge;
   marketStalls: MarketStall[];
   vaporatorSpires: VaporatorSpire[];
   durasteelLandingPad: DurasteelLandingPad;
 }
 
-/** Generate the complete Nevarro town layout per Spec 40 §4.1. */
-export function createNevarroTown(): NevarroTown {
+/** Generate the complete Dustport town layout per Spec 40 §4.1. */
+export function createDustportTown(): DustportTown {
   return {
     centralPlaza: {
       kind: 'plaza',
@@ -328,9 +328,9 @@ export function createNevarroTown(): NevarroTown {
       padElevation: PLAZA_STONE_PAD_ELEVATION,
       brazierHeight: PLAZA_BRAZIER_HEIGHT,
     },
-    cantina: {
-      kind: 'cantina',
-      id: 'the-cantina',
+    saloon: {
+      kind: 'saloon',
+      id: 'the-saloon',
       x: 24,
       y: 18,
       radius: 10,
@@ -339,9 +339,9 @@ export function createNevarroTown(): NevarroTown {
       archHeight: 4,
       awningExtension: 2.5,
     },
-    guildHall: {
-      kind: 'guild-hall',
-      id: 'bounty-hunters-guild',
+    syndicateHall: {
+      kind: 'syndicate-hall',
+      id: 'bounty-hunters-syndicate',
       x: -26,
       y: 16,
       width: 18,
@@ -352,7 +352,7 @@ export function createNevarroTown(): NevarroTown {
     },
     armoryForge: {
       kind: 'forge',
-      id: 'armorer-forge',
+      id: 'foundry-forge',
       x: -22,
       y: -24,
       radius: 5.5,
@@ -423,16 +423,16 @@ export function createNevarroTown(): NevarroTown {
   };
 }
 
-/** Extract all structure colliders from a NevarroTown for physics collision queries. */
-export function getTownColliders(town: NevarroTown): MandoStructureCollider[] {
-  const colliders: MandoStructureCollider[] = [];
+/** Extract all structure colliders from a DustportTown for physics collision queries. */
+export function getTownColliders(town: DustportTown): HunterStructureCollider[] {
+  const colliders: HunterStructureCollider[] = [];
 
   // Plaza (AABB)
   colliders.push(createPlazaCollider(town.centralPlaza));
 
   // Buildings with walkable rooftops
-  colliders.push(createCantinaCollider(town.cantina));
-  colliders.push(createGuildHallCollider(town.guildHall));
+  colliders.push(createSaloonCollider(town.saloon));
+  colliders.push(createSyndicateHallCollider(town.syndicateHall));
   colliders.push(createLandingPadCollider(town.durasteelLandingPad));
 
   // Structures without walkable rooftops (wall collision only)
@@ -448,10 +448,10 @@ export function getTownColliders(town: NevarroTown): MandoStructureCollider[] {
 // ============================================================================
 
 /**
- * Create a surface query function for the Nevarro town that returns
+ * Create a surface query function for the Dustport town that returns
  * floor/rooftop elevation and structure ID at any `(x, y)` location.
  */
-export function createTownSurfaceQuery(town: NevarroTown): (x: number, y: number, currentZ: number) => {
+export function createTownSurfaceQuery(town: DustportTown): (x: number, y: number, currentZ: number) => {
   floorZ: number;
   terrainZ: number;
   structureId: string | null;
@@ -489,7 +489,7 @@ export function createTownSurfaceQuery(town: NevarroTown): (x: number, y: number
 // ============================================================================
 
 /** Verify all town colliders are valid. */
-export function verifyTownColliders(town: NevarroTown): boolean {
+export function verifyTownColliders(town: DustportTown): boolean {
   const colliders = getTownColliders(town);
   if (colliders.length !== 10) {
     console.error(`Expected 10 colliders, got ${colliders.length}`);

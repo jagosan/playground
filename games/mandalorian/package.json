@@ -1,17 +1,17 @@
 {
-  "name": "mandalorian-nevarro",
+  "name": "frontier-dustport",
   "private": true,
   "version": "1.0.0",
   "type": "module",
-  "description": "Mandalorian: Nevarro Frontier (Spec 40) - Town Traversal & Z-6 Jetpack Flight",
+  "description": "Frontier Bounty: Dustport (Spec 40) - Town Traversal & Twin-Nozzle Rocket Pack Flight",
   "scripts": {
     "client": "vite --host 0.0.0.0 --port 5175",
     "dev": "vite --host 0.0.0.0 --port 5175",
     "build": "tsc --noEmit",
     "preview": "vite preview --port 5175",
-    "test": "npx tsx tests/verify-mando-physics.ts",
-    "smoke": "npx tsx scripts/smoke-mandalorian-m1.ts",
-    "smoke:browser": "npx tsx scripts/smoke-mandalorian-browser.ts"
+    "test": "npx tsx tests/verify-hunter-physics.ts",
+    "smoke": "npx tsx scripts/smoke-frontier-m1.ts",
+    "smoke:browser": "npx tsx scripts/smoke-frontier-browser.ts"
   },
   "dependencies": {
     "@babylonjs/core": "^9.26.0",

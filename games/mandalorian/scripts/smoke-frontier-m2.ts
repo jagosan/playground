@@ -2,25 +2,25 @@
  * Spec 42 Phase 5 consolidated smoke verification suite (TASK-PLAY-089e)
  *
  * Headless, pure-procedural `NullEngine`-safe verification of the complete
- * Mandalorian Nevarro Town Shootout (Spec 42) combat + quest stack:
+ * Bounty Hunter Dustport Town Shootout (Spec 42) combat + quest stack:
  *
- *   A. Constants — BlasterCombat / NevarroEnemies / NevarroShootoutQuest spec tables.
+ *   A. Constants — BlasterCombat / DustportEnemies / DustportShootoutQuest spec tables.
  *   B. Player Blaster — bolt flight, swept-segment wall occlusion, enemy damage & defeat.
- *   C. Whistling Birds — 12s cooldown, 32m scan, lock-on cap (≤4), homing impact,
+ *   C. Micro-Missile Salvo — 12s cooldown, 32m scan, lock-on cap (≤4), homing impact,
  *      instant takedown on a standard trooper (85 > 60 HP).
- *   D. Beskar Integrity — shield absorption with metallic deflect, regen after 5.0s
+ *   D. Titanium Integrity — shield absorption with metallic deflect, regen after 5.0s
  *      out of fire, overflow leak to health, kid-friendly respawn.
  *   E. Enemy AI State Machine — patrol -> alert -> advance -> strafe_cover -> fire ->
  *      defeated, 0.35s muzzle telegraph, burst bolts, wall collision respect,
  *      Jet Trooper rooftop hover hop.
  *   F. Full 5-Stage Quest Progression — CONTRACT_AVAILABLE -> WAVE_1_PLAZA ->
- *      WAVE_2_CANTINA -> WAVE_3_LANDING_PAD -> RETURN_TO_FORGE -> COMPLETED
+ *      WAVE_2_SALOON -> WAVE_3_LANDING_PAD -> RETURN_TO_FORGE -> COMPLETED
  *      with +1,500 Credits reward payout & replayable Bounty Hunt.
- *   G. App-level integration under NullEngine — MandoApp boots, fires, accepts the
+ *   G. App-level integration under NullEngine — HunterApp boots, fires, accepts the
  *      contract, clears all 3 waves through the frame loop, claims the Forge reward,
  *      and renders 120 frames cleanly.
  *
- * Runs under `npx tsx scripts/smoke-mandalorian-m2.ts` (exit 0 == all green).
+ * Runs under `npx tsx scripts/smoke-frontier-m2.ts` (exit 0 == all green).
  * Zero DOM/canvas/GLB dependencies: no `window`, `document`, or `navigator`.
  */
 
@@ -31,49 +31,49 @@ import {
   BLASTER_BOLT_SPEED,
   BLASTER_DAMAGE,
   BLASTER_FIRE_COOLDOWN_S,
-  WHISTLING_BIRDS_COOLDOWN_S,
-  WHISTLING_BIRD_SCAN_RADIUS_M,
-  WHISTLING_BIRDS_MAX_TARGETS,
-  WHISTLING_BIRD_SPEED,
-  WHISTLING_BIRD_DAMAGE,
-  MANDO_MAX_HEALTH,
-  BESKAR_SHIELD_MAX,
-  BESKAR_REGEN_COOLDOWN_S,
+  MICRO_MISSILE_SALVO_COOLDOWN_S,
+  MICRO_MISSILE_SCAN_RADIUS_M,
+  MICRO_MISSILE_SALVO_MAX_TARGETS,
+  MICRO_MISSILE_SPEED,
+  MICRO_MISSILE_DAMAGE,
+  HUNTER_MAX_HEALTH,
+  TITANIUM_SHIELD_MAX,
+  TITANIUM_REGEN_COOLDOWN_S,
   RESPAWN_DURATION_S,
   DEFAULT_RESPAWN_POSITION,
-  createInitialMandoCombatState,
-  applyDamageToMando,
-  updateMandoCombat,
-  updateMandoRespawn,
+  createInitialHunterCombatState,
+  applyDamageToHunter,
+  updateHunterCombat,
+  updateHunterRespawn,
   fireBlaster,
   stepBlasterBolts,
-  launchWhistlingBirds,
-  stepWhistlingBirdMissiles,
+  launchMicroMissileSalvo,
+  stepMicroMissileProjectiles,
   verifyBlasterCombatConstants,
-  type MandoTarget,
+  type HunterTarget,
 } from '../src/combat/BlasterCombat.ts';
 
 import {
-  STORMTROOPER_HP,
+  OUTPOST_TROOPER_HP,
   HEAVY_TROOPER_HP,
   JET_TROOPER_HP,
-  IMPERIAL_OFFICER_HP,
+  COMMANDER_HP,
   MUZZLE_TELEGRAPH_DURATION_S,
   ENEMY_ARCHETYPE_SPECS,
   getEnemyArchetypeSpec,
   createEnemyState,
   stepEnemyAI,
-  NevarroEnemyManager,
-  verifyNevarroEnemyConstants,
-} from '../src/combat/NevarroEnemies.ts';
+  DustportEnemyManager,
+  verifyDustportEnemyConstants,
+} from '../src/combat/DustportEnemies.ts';
 
 import {
-  GUILD_HALL_WAYPOINT,
-  CANTINA_WAYPOINT,
+  SYNDICATE_HALL_WAYPOINT,
+  SALOON_WAYPOINT,
   LANDING_PAD_WAYPOINT,
   FORGE_WAYPOINT,
-  WAVE_1_STORMTROOPER_COUNT,
-  WAVE_2_STORMTROOPER_COUNT,
+  WAVE_1_OUTPOST_TROOPER_COUNT,
+  WAVE_2_OUTPOST_TROOPER_COUNT,
   WAVE_2_JET_TROOPER_COUNT,
   WAVE_3_OFFICER_COUNT,
   WAVE_3_HEAVY_TROOPER_COUNT,
@@ -82,16 +82,16 @@ import {
   acceptShootoutContract,
   stepShootoutQuest,
   claimForgeReward,
-  isNearGuildHallTrigger,
+  isNearSyndicateHallTrigger,
   isNearForgeTrigger,
   getShootoutObjective,
   verifyShootoutQuestConstants,
-} from '../src/quests/NevarroShootoutQuest.ts';
+} from '../src/quests/DustportShootoutQuest.ts';
 
-import type { MandoStructureCollider } from '../src/MandoPhysics.ts';
-import { createInitialMandoState } from '../src/MandoPhysics.ts';
+import type { HunterStructureCollider } from '../src/HunterPhysics.ts';
+import { createInitialHunterState } from '../src/HunterPhysics.ts';
 
-import { MandoApp } from '../src/client/MandoApp.ts';
+import { HunterApp } from '../src/client/HunterApp.ts';
 
 // ---------------------------------------------------------------------------
 // Check bookkeeping
@@ -117,11 +117,11 @@ function section(title: string): void {
 const near = (a: number, b: number, eps = 1e-5): boolean =>
   Math.abs(a - b) <= eps;
 
-/** Minimal test colliders — a Guild Hall AABB + a market stall cylinder. */
-const TEST_COLLIDERS: MandoStructureCollider[] = [
+/** Minimal test colliders — a Syndicate Hall AABB + a market stall cylinder. */
+const TEST_COLLIDERS: HunterStructureCollider[] = [
   {
     kind: 'aabb',
-    id: 'guild-hall',
+    id: 'syndicate-hall',
     minX: 4.0,
     maxX: 12.0,
     minY: -4.0,
@@ -142,14 +142,14 @@ const TEST_COLLIDERS: MandoStructureCollider[] = [
   },
 ];
 
-/** Helper to build a living stormtrooper target. */
+/** Helper to build a living outpost_trooper target. */
 function makeTrooper(
   id: string,
   x: number,
   y: number,
   z: number,
-  health = STORMTROOPER_HP,
-): MandoTarget {
+  health = OUTPOST_TROOPER_HP,
+): HunterTarget {
   return { id, x, y, z, hitRadius: 0.5, alive: true, health };
 }
 
@@ -163,41 +163,41 @@ section('A1. BlasterCombat constants');
   check('BLASTER_BOLT_SPEED = 65 m/s', BLASTER_BOLT_SPEED === 65);
   check('BLASTER_DAMAGE = 35', BLASTER_DAMAGE === 35);
   check('BLASTER_FIRE_COOLDOWN_S = 0.22s', near(BLASTER_FIRE_COOLDOWN_S, 0.22));
-  check('WHISTLING_BIRDS_COOLDOWN_S = 12.0s', WHISTLING_BIRDS_COOLDOWN_S === 12.0);
-  check('WHISTLING_BIRD_SCAN_RADIUS_M = 32m', WHISTLING_BIRD_SCAN_RADIUS_M === 32);
-  check('WHISTLING_BIRDS_MAX_TARGETS = 4', WHISTLING_BIRDS_MAX_TARGETS === 4);
-  check('WHISTLING_BIRD_SPEED = 28 m/s', WHISTLING_BIRD_SPEED === 28);
-  check('WHISTLING_BIRD_DAMAGE = 85', WHISTLING_BIRD_DAMAGE === 85);
-  check('MANDO_MAX_HEALTH = 100', MANDO_MAX_HEALTH === 100);
-  check('BESKAR_SHIELD_MAX = 50', BESKAR_SHIELD_MAX === 50);
-  check('BESKAR_REGEN_COOLDOWN_S = 5.0s', BESKAR_REGEN_COOLDOWN_S === 5.0);
+  check('MICRO_MISSILE_SALVO_COOLDOWN_S = 12.0s', MICRO_MISSILE_SALVO_COOLDOWN_S === 12.0);
+  check('MICRO_MISSILE_SCAN_RADIUS_M = 32m', MICRO_MISSILE_SCAN_RADIUS_M === 32);
+  check('MICRO_MISSILE_SALVO_MAX_TARGETS = 4', MICRO_MISSILE_SALVO_MAX_TARGETS === 4);
+  check('MICRO_MISSILE_SPEED = 28 m/s', MICRO_MISSILE_SPEED === 28);
+  check('MICRO_MISSILE_DAMAGE = 85', MICRO_MISSILE_DAMAGE === 85);
+  check('HUNTER_MAX_HEALTH = 100', HUNTER_MAX_HEALTH === 100);
+  check('TITANIUM_SHIELD_MAX = 50', TITANIUM_SHIELD_MAX === 50);
+  check('TITANIUM_REGEN_COOLDOWN_S = 5.0s', TITANIUM_REGEN_COOLDOWN_S === 5.0);
   check('RESPAWN_DURATION_S = 3.0s', RESPAWN_DURATION_S === 3.0);
 }
 
-section('A2. NevarroEnemies archetype constants');
+section('A2. DustportEnemies archetype constants');
 {
-  check('verifyNevarroEnemyConstants() green', verifyNevarroEnemyConstants());
-  check('STORMTROOPER_HP = 60', STORMTROOPER_HP === 60);
+  check('verifyDustportEnemyConstants() green', verifyDustportEnemyConstants());
+  check('OUTPOST_TROOPER_HP = 60', OUTPOST_TROOPER_HP === 60);
   check('HEAVY_TROOPER_HP = 130', HEAVY_TROOPER_HP === 130);
   check('JET_TROOPER_HP = 80', JET_TROOPER_HP === 80);
-  check('IMPERIAL_OFFICER_HP = 240', IMPERIAL_OFFICER_HP === 240);
-  const storm = getEnemyArchetypeSpec('stormtrooper');
+  check('COMMANDER_HP = 240', COMMANDER_HP === 240);
+  const storm = getEnemyArchetypeSpec('outpost_trooper');
   const jet = getEnemyArchetypeSpec('jet_trooper');
-  const officer = getEnemyArchetypeSpec('imperial_officer');
-  check('Stormtrooper burst fire (burstCount 3)', storm.firePattern === 'burst' && storm.burstCount === 3);
+  const officer = getEnemyArchetypeSpec('commander');
+  check('Outpost Trooper burst fire (burstCount 3)', storm.firePattern === 'burst' && storm.burstCount === 3);
   check('Jet Trooper canJetHop = true', jet.canJetHop === true);
-  check('Imperial Officer hasBossBar = true', officer.hasBossBar === true);
+  check('Commander hasBossBar = true', officer.hasBossBar === true);
 }
 
-section('A3. NevarroShootoutQuest constants');
+section('A3. DustportShootoutQuest constants');
 {
   check('verifyShootoutQuestConstants() green', verifyShootoutQuestConstants());
-  check('GUILD_HALL_WAYPOINT = (-26, 16)', GUILD_HALL_WAYPOINT.x === -26 && GUILD_HALL_WAYPOINT.y === 16);
-  check('CANTINA_WAYPOINT = (24, 18)', CANTINA_WAYPOINT.x === 24 && CANTINA_WAYPOINT.y === 18);
+  check('SYNDICATE_HALL_WAYPOINT = (-26, 16)', SYNDICATE_HALL_WAYPOINT.x === -26 && SYNDICATE_HALL_WAYPOINT.y === 16);
+  check('SALOON_WAYPOINT = (24, 18)', SALOON_WAYPOINT.x === 24 && SALOON_WAYPOINT.y === 18);
   check('LANDING_PAD_WAYPOINT = (58, -10)', LANDING_PAD_WAYPOINT.x === 58 && LANDING_PAD_WAYPOINT.y === -10);
   check('FORGE_WAYPOINT = (-22, -24)', FORGE_WAYPOINT.x === -22 && FORGE_WAYPOINT.y === -24);
-  check('Wave 1: 5 Stormtroopers', WAVE_1_STORMTROOPER_COUNT === 5);
-  check('Wave 2: 4 Stormtroopers + 2 Jet-Troopers', WAVE_2_STORMTROOPER_COUNT === 4 && WAVE_2_JET_TROOPER_COUNT === 2);
+  check('Wave 1: 5 Outpost Troopers', WAVE_1_OUTPOST_TROOPER_COUNT === 5);
+  check('Wave 2: 4 Outpost Troopers + 2 Jet-Troopers', WAVE_2_OUTPOST_TROOPER_COUNT === 4 && WAVE_2_JET_TROOPER_COUNT === 2);
   check('Wave 3: 1 Officer + 2 Heavy Troopers', WAVE_3_OFFICER_COUNT === 1 && WAVE_3_HEAVY_TROOPER_COUNT === 2);
   check('FORGE_REWARD_CREDITS = 1500', FORGE_REWARD_CREDITS === 1500);
 }
@@ -208,7 +208,7 @@ section('A3. NevarroShootoutQuest constants');
 
 section('B1. Blaster bolt spawn & flight');
 {
-  const state = createInitialMandoCombatState();
+  const state = createInitialHunterCombatState();
   const bolt = fireBlaster(state, { x: 2, y: 3, z: 5 }, { x: 1, y: 0, z: 0 }, 100);
 
   check('Bolt spawned', bolt !== null);
@@ -234,8 +234,8 @@ section('B1. Blaster bolt spawn & flight');
 
 section('B2. Swept-segment wall occlusion (impact spark)');
 {
-  const state = createInitialMandoCombatState();
-  // Fire from x=1 toward the Guild Hall AABB wall at minX=4.
+  const state = createInitialHunterCombatState();
+  // Fire from x=1 toward the Syndicate Hall AABB wall at minX=4.
   const bolt = fireBlaster(state, { x: 0, y: 3, z: 1 }, { x: 1, y: 0, z: 0 }, 200);
   check('Bolt spawned for wall test', bolt !== null);
   if (bolt) {
@@ -248,8 +248,8 @@ section('B2. Swept-segment wall occlusion (impact spark)');
     }
     check('Bolt stopped by wall', bolts.length === 0);
     check(
-      'Wall impact spark emitted at Guild Hall',
-      impacts.some((im) => im.kind === 'wall' && im.structureId === 'guild-hall'),
+      'Wall impact spark emitted at Syndicate Hall',
+      impacts.some((im) => im.kind === 'wall' && im.structureId === 'syndicate-hall'),
     );
     const wallImpact = impacts.find((im) => im.kind === 'wall');
     if (wallImpact) {
@@ -260,9 +260,9 @@ section('B2. Swept-segment wall occlusion (impact spark)');
 
 section('B3. Enemy hitbox damage & defeat');
 {
-  const state = createInitialMandoCombatState();
+  const state = createInitialHunterCombatState();
   // Trooper standing directly in front of the muzzle at (0.8, 0, 2) — clear of the AABB.
-  const trooper = makeTrooper('t1', 0.8, 0, 2, STORMTROOPER_HP);
+  const trooper = makeTrooper('t1', 0.8, 0, 2, OUTPOST_TROOPER_HP);
   const bolt = fireBlaster(state, { x: 0, y: 0, z: 2 }, { x: 1, y: 0, z: 0 }, 300);
   check('Bolt spawned for enemy test', bolt !== null);
   if (bolt) {
@@ -278,11 +278,11 @@ section('B3. Enemy hitbox damage & defeat');
       'Enemy impact emitted',
       impacts.some((im) => im.kind === 'enemy' && im.targetId === 't1'),
     );
-    check('Trooper took 35 damage (60 → 25)', near(trooper.health ?? 0, STORMTROOPER_HP - BLASTER_DAMAGE));
+    check('Trooper took 35 damage (60 → 25)', near(trooper.health ?? 0, OUTPOST_TROOPER_HP - BLASTER_DAMAGE));
     check('Trooper still alive (25 HP)', trooper.alive);
 
     // Second bolt defeats the trooper.
-    const state2 = createInitialMandoCombatState();
+    const state2 = createInitialHunterCombatState();
     const bolt2 = fireBlaster(state2, { x: 0, y: 0, z: 2 }, { x: 1, y: 0, z: 0 }, 301);
     check('Second bolt spawned', bolt2 !== null);
     if (bolt2) {
@@ -296,14 +296,14 @@ section('B3. Enemy hitbox damage & defeat');
 }
 
 // ===========================================================================
-// C. WHISTLING BIRDS — lock-on ≤4, homing impact
+// C. MICRO-MISSILE SALVO — lock-on ≤4, homing impact
 // ===========================================================================
 
-section('C1. Whistling Birds cooldown & multi-target lock-on');
+section('C1. Micro-Missile Salvo cooldown & multi-target lock-on');
 {
-  const state = createInitialMandoCombatState();
+  const state = createInitialHunterCombatState();
   // 6 troopers; only the nearest 4 within 32m should be locked.
-  const troopers: MandoTarget[] = [
+  const troopers: HunterTarget[] = [
     makeTrooper('a', 10, 0, 2),
     makeTrooper('b', 20, 5, 2),
     makeTrooper('c', 30, -3, 8),
@@ -312,33 +312,33 @@ section('C1. Whistling Birds cooldown & multi-target lock-on');
     makeTrooper('f', 12, -20, 5),
   ];
 
-  const missiles = launchWhistlingBirds(state, { x: 8, y: 2, z: 1 }, troopers, 500);
-  check('Up to 4 missiles launched', missiles.length === WHISTLING_BIRDS_MAX_TARGETS);
-  check('Cooldown set to 12.0s', near(state.birdsCooldownTimer, WHISTLING_BIRDS_COOLDOWN_S));
+  const missiles = launchMicroMissileSalvo(state, { x: 8, y: 2, z: 1 }, troopers, 500);
+  check('Up to 4 missiles launched', missiles.length === MICRO_MISSILE_SALVO_MAX_TARGETS);
+  check('Cooldown set to 12.0s', near(state.birdsCooldownTimer, MICRO_MISSILE_SALVO_COOLDOWN_S));
 
-  const again = launchWhistlingBirds(state, { x: 8, y: 2, z: 1 }, troopers, 600);
+  const again = launchMicroMissileSalvo(state, { x: 8, y: 2, z: 1 }, troopers, 600);
   check('Second salvo blocked during 12s cooldown', again.length === 0);
 
   const lockedIds = new Set(missiles.map((m) => m.targetId));
   check('All missiles have a lock target', missiles.every((m) => m.targetId !== null));
   check('Locks are distinct (4 unique targets)', lockedIds.size === missiles.length);
   for (const m of missiles) {
-    check('Missile speed = 28 m/s', near(Math.hypot(m.vx, m.vy, m.vz), WHISTLING_BIRD_SPEED));
+    check('Missile speed = 28 m/s', near(Math.hypot(m.vx, m.vy, m.vz), MICRO_MISSILE_SPEED));
   }
 }
 
-section('C2. Whistling Birds homing & instant takedown');
+section('C2. Micro-Missile Salvo homing & instant takedown');
 {
-  const state = createInitialMandoCombatState();
-  // Standard trooper (HP 60) in unobstructed space clear of the Guild Hall AABB.
-  const trooper = makeTrooper('s1', 0, 12, 2, STORMTROOPER_HP);
-  const missiles = launchWhistlingBirds(state, { x: 0, y: 3, z: 2 }, [trooper], 700);
+  const state = createInitialHunterCombatState();
+  // Standard trooper (HP 60) in unobstructed space clear of the Syndicate Hall AABB.
+  const trooper = makeTrooper('s1', 0, 12, 2, OUTPOST_TROOPER_HP);
+  const missiles = launchMicroMissileSalvo(state, { x: 0, y: 3, z: 2 }, [trooper], 700);
   check('Single target locked', missiles.length === 1);
 
   let live = missiles;
-  let impacts: ReturnType<typeof stepWhistlingBirdMissiles>['impacts'] = [];
+  let impacts: ReturnType<typeof stepMicroMissileProjectiles>['impacts'] = [];
   for (let i = 0; i < 120 && live.length > 0; i++) {
-    const r = stepWhistlingBirdMissiles(live, 1 / 60, TEST_COLLIDERS, [trooper]);
+    const r = stepMicroMissileProjectiles(live, 1 / 60, TEST_COLLIDERS, [trooper]);
     live = r.missiles;
     impacts = r.impacts;
   }
@@ -350,17 +350,17 @@ section('C2. Whistling Birds homing & instant takedown');
   check('Trooper instantly defeated (85 > 60 HP)', !trooper.alive && (trooper.health ?? 0) === 0);
 }
 
-section('C3. Whistling Birds curving homing path');
+section('C3. Micro-Missile Salvo curving homing path');
 {
-  const state = createInitialMandoCombatState();
+  const state = createInitialHunterCombatState();
   // Target off to the side so the missile must curve.
   const trooper = makeTrooper('c1', 10, -12, 2);
-  const missiles = launchWhistlingBirds(state, { x: 0, y: 8, z: 1 }, [trooper], 800);
+  const missiles = launchMicroMissileSalvo(state, { x: 0, y: 8, z: 1 }, [trooper], 800);
   check('Missile launched for off-axis target', missiles.length === 1);
 
   let live = missiles;
   for (let i = 0; i < 5 && live.length > 0; i++) {
-    const r = stepWhistlingBirdMissiles(live, 1 / 60, TEST_COLLIDERS, [trooper]);
+    const r = stepMicroMissileProjectiles(live, 1 / 60, TEST_COLLIDERS, [trooper]);
     live = r.missiles;
   }
   if (live[0]) {
@@ -373,74 +373,74 @@ section('C3. Whistling Birds curving homing path');
 }
 
 // ===========================================================================
-// D. BESKAR INTEGRITY — shield absorption, regen, respawn
+// D. TITANIUM INTEGRITY — shield absorption, regen, respawn
 // ===========================================================================
 
-section('D1. Beskar shield absorbs initial hits');
+section('D1. Titanium shield absorbs initial hits');
 {
-  const state = createInitialMandoCombatState();
-  check('Initial health = 100', state.health === MANDO_MAX_HEALTH);
-  check('Initial beskar shield = 50', state.beskarShield === BESKAR_SHIELD_MAX);
+  const state = createInitialHunterCombatState();
+  check('Initial health = 100', state.health === HUNTER_MAX_HEALTH);
+  check('Initial titanium shield = 50', state.titaniumShield === TITANIUM_SHIELD_MAX);
 
-  // Hit of 35 — fully absorbed by Beskar (shield 50 → 15), no health loss.
-  const r1 = applyDamageToMando(state, 35, 1.0);
+  // Hit of 35 — fully absorbed by Titanium (shield 50 → 15), no health loss.
+  const r1 = applyDamageToHunter(state, 35, 1.0);
   check('First hit deflected with metallic spark', r1.deflected === true);
-  check('Shield dropped to 15', near(state.beskarShield, 15));
-  check('Health unchanged (shield absorbed all)', state.health === MANDO_MAX_HEALTH);
+  check('Shield dropped to 15', near(state.titaniumShield, 15));
+  check('Health unchanged (shield absorbed all)', state.health === HUNTER_MAX_HEALTH);
 
   // Second hit of 55 — drains remaining shield (15 → 0) then leaks 40 into health.
-  const r2 = applyDamageToMando(state, 55, 1.5);
+  const r2 = applyDamageToHunter(state, 55, 1.5);
   check('Overflow hit leaks to health', near(r2.healthDamage, 40));
-  check('Shield depleted to 0', near(state.beskarShield, 0));
+  check('Shield depleted to 0', near(state.titaniumShield, 0));
 }
 
-section('D2. Beskar shield regenerates after 5.0s out of fire');
+section('D2. Titanium shield regenerates after 5.0s out of fire');
 {
-  const state = createInitialMandoCombatState({ beskarShield: 15, lastHitTime: 1.0 });
+  const state = createInitialHunterCombatState({ titaniumShield: 15, lastHitTime: 1.0 });
 
   // Advance only 4s — still within cooldown.
   for (let t = 1.01; t <= 5.0; t += 0.05) {
-    updateMandoCombat(state, 0.02, t);
+    updateHunterCombat(state, 0.02, t);
   }
-  check('Shield does not regen before 5.0s', near(state.beskarShield, 15));
+  check('Shield does not regen before 5.0s', near(state.titaniumShield, 15));
 
-  // Advance past 5.0s — shield regenerates at BESKAR_REGEN_RATE (20/s).
+  // Advance past 5.0s — shield regenerates at TITANIUM_REGEN_RATE (20/s).
   for (let t = 6.01; t <= 7.2; t += 0.05) {
-    updateMandoCombat(state, 0.02, t);
+    updateHunterCombat(state, 0.02, t);
   }
-  check('Shield regenerated after 5.0s out of fire', state.beskarShield > 15 && state.beskarShield <= BESKAR_SHIELD_MAX);
+  check('Shield regenerated after 5.0s out of fire', state.titaniumShield > 15 && state.titaniumShield <= TITANIUM_SHIELD_MAX);
 }
 
 section('D3. Health drains only after shield depleted');
 {
-  const state = createInitialMandoCombatState({ beskarShield: 50 });
+  const state = createInitialHunterCombatState({ titaniumShield: 50 });
   // A single 25-damage hit is fully absorbed (shield 50 → 25).
-  applyDamageToMando(state, 25, 0.5);
-  check('Health untouched while shield absorbs', state.health === MANDO_MAX_HEALTH);
+  applyDamageToHunter(state, 25, 0.5);
+  check('Health untouched while shield absorbs', state.health === HUNTER_MAX_HEALTH);
 
   // A second 40-damage hit drains the rest of the shield (25 → 0) and leaks 15 into health (100 → 85).
-  applyDamageToMando(state, 40, 1.0);
+  applyDamageToHunter(state, 40, 1.0);
   check('Overflow drained health (100 → 85)', near(state.health, 85));
 }
 
 section('D4. Kid-friendly respawn — 3.0s timer & full restore');
 {
-  const state = createInitialMandoCombatState({ health: 10, beskarShield: 5 });
-  applyDamageToMando(state, 100, 9.0);
+  const state = createInitialHunterCombatState({ health: 10, titaniumShield: 5 });
+  applyDamageToHunter(state, 100, 9.0);
   check('Health hits 0', state.health === 0);
 
   let respawned = false;
   for (let i = 0; i < 190 && !respawned; i++) {
-    respawned = updateMandoRespawn(state, 1 / 60).respawned;
+    respawned = updateHunterRespawn(state, 1 / 60).respawned;
   }
   check('Respawn completes after ~3.0s', respawned);
-  check('Health restored to 100', state.health === MANDO_MAX_HEALTH);
-  check('Beskar shield restored to 50', state.beskarShield === BESKAR_SHIELD_MAX);
+  check('Health restored to 100', state.health === HUNTER_MAX_HEALTH);
+  check('Titanium shield restored to 50', state.titaniumShield === TITANIUM_SHIELD_MAX);
   check('No longer respawning', !state.isRespawning);
 
-  const fresh = createInitialMandoCombatState();
+  const fresh = createInitialHunterCombatState();
   check(
-    'Default respawn position matches Spec (Guild Hall / Plaza)',
+    'Default respawn position matches Spec (Syndicate Hall / Plaza)',
     near(fresh.respawnPosition.x, DEFAULT_RESPAWN_POSITION.x) &&
       near(fresh.respawnPosition.y, DEFAULT_RESPAWN_POSITION.y),
   );
@@ -454,7 +454,7 @@ section('E1. Full AI state machine & 0.35s telegraph');
 {
   const trooper = createEnemyState({
     id: 'st-ai',
-    archetype: 'stormtrooper',
+    archetype: 'outpost_trooper',
     x: 18,
     y: 6,
     z: 2,
@@ -503,14 +503,14 @@ section('E1. Full AI state machine & 0.35s telegraph');
     const res = stepEnemyAI(trooper, { x: 30, y: 6, z: 3 }, 0.05, []);
     totalBurstBolts += res.spawnedBolts.length;
   }
-  check('Stormtrooper fired 3-bolt burst after telegraph', totalBurstBolts === 3);
+  check('Outpost Trooper fired 3-bolt burst after telegraph', totalBurstBolts === 3);
 }
 
 section('E2. Enemy defeated transition');
 {
   const trooper = createEnemyState({
     id: 'st-def',
-    archetype: 'stormtrooper',
+    archetype: 'outpost_trooper',
     x: 0,
     y: 6,
     z: 2,
@@ -526,9 +526,9 @@ section('E2. Enemy defeated transition');
 
 section('E3. Building wall collision — enemies never walk through walls');
 {
-  const guildWall: MandoStructureCollider = {
+  const syndicateWall: HunterStructureCollider = {
     kind: 'aabb',
-    id: 'guild-hall-wall',
+    id: 'syndicate-hall-wall',
     minX: 4.0,
     maxX: 12.0,
     minY: -4.0,
@@ -549,12 +549,12 @@ section('E3. Building wall collision — enemies never walk through walls');
 
   let penetratedWall = false;
   for (let i = 0; i < 200; i++) {
-    stepEnemyAI(heavy, { x: 20, y: 6, z: 3 }, 1 / 60, [guildWall]);
+    stepEnemyAI(heavy, { x: 20, y: 6, z: 3 }, 1 / 60, [syndicateWall]);
     if (
-      heavy.x > guildWall.minX - heavy.collisionRadius + 1e-4 &&
-      heavy.x < guildWall.maxX + heavy.collisionRadius - 1e-4 &&
-      heavy.y > guildWall.minY - heavy.collisionRadius + 1e-4 &&
-      heavy.y < guildWall.maxY + heavy.collisionRadius - 1e-4
+      heavy.x > syndicateWall.minX - heavy.collisionRadius + 1e-4 &&
+      heavy.x < syndicateWall.maxX + heavy.collisionRadius - 1e-4 &&
+      heavy.y > syndicateWall.minY - heavy.collisionRadius + 1e-4 &&
+      heavy.y < syndicateWall.maxY + heavy.collisionRadius - 1e-4
     ) {
       penetratedWall = true;
     }
@@ -577,10 +577,10 @@ section('E4. Jet Trooper vertical hover hop');
     z: 2,
     aiState: 'advance',
   });
-  const mandoOnRoof = { x: 24.0, y: 6.0, z: 5.4 };
+  const hunterOnRoof = { x: 24.0, y: 6.0, z: 5.4 };
   let hopped = false;
   for (let i = 0; i < 90 && !hopped; i++) {
-    stepEnemyAI(jet, mandoOnRoof, 1 / 60, []);
+    stepEnemyAI(jet, hunterOnRoof, 1 / 60, []);
     if (!jet.isGrounded) hopped = true;
   }
   check('Jet Trooper triggered vertical hover hop', hopped);
@@ -592,21 +592,21 @@ section('E4. Jet Trooper vertical hover hop');
 
 section('F1. Contract -> Wave 1 -> Wave 2 -> Wave 3 -> Forge reward');
 {
-  const manager = new NevarroEnemyManager({});
+  const manager = new DustportEnemyManager({});
   const quest = createShootoutQuestState({ rng: () => 0.99 }); // disable drops
 
   check('Initial stage is CONTRACT_AVAILABLE', quest.stage === 'CONTRACT_AVAILABLE');
   const obj0 = getShootoutObjective(quest);
   check(
-    'Stage 1 waypoint points to Guild Hall (-26, 16)',
+    'Stage 1 waypoint points to Syndicate Hall (-26, 16)',
     obj0.waypoint.x === -26 && obj0.waypoint.y === 16,
   );
   check(
-    'Guild Hall trigger detects Mando at (-26, 16)',
-    isNearGuildHallTrigger({ x: -26, y: 16 }) && !isNearGuildHallTrigger({ x: 20, y: 0 }),
+    'Syndicate Hall trigger detects Hunter at (-26, 16)',
+    isNearSyndicateHallTrigger({ x: -26, y: 16 }) && !isNearSyndicateHallTrigger({ x: 20, y: 0 }),
   );
 
-  // Accept contract -> WAVE_1_PLAZA with 5 Stormtroopers.
+  // Accept contract -> WAVE_1_PLAZA with 5 Outpost Troopers.
   const ev1 = acceptShootoutContract(quest, manager);
   check('Transitioned to WAVE_1_PLAZA', quest.stage === 'WAVE_1_PLAZA');
   check(
@@ -616,29 +616,29 @@ section('F1. Contract -> Wave 1 -> Wave 2 -> Wave 3 -> Forge reward');
   const wave1Living = manager.getLivingEnemies();
   check('5 living enemies spawned in Wave 1', wave1Living.length === 5);
   check(
-    'All 5 Wave 1 enemies are stormtroopers',
-    wave1Living.every((e) => e.archetype === 'stormtrooper'),
+    'All 5 Wave 1 enemies are outpost_troopers',
+    wave1Living.every((e) => e.archetype === 'outpost_trooper'),
   );
 
-  // Defeat all 5 -> WAVE_2_CANTINA.
+  // Defeat all 5 -> WAVE_2_SALOON.
   for (const enemy of wave1Living) {
     enemy.health = 0;
     enemy.alive = false;
   }
   const ev2 = stepShootoutQuest(quest, manager, 0.05);
-  check('Transitioned to WAVE_2_CANTINA', quest.stage === 'WAVE_2_CANTINA');
+  check('Transitioned to WAVE_2_SALOON', quest.stage === 'WAVE_2_SALOON');
   check(
     'Wave 2 emitted wave_start with count 6',
-    ev2.some((e) => e.kind === 'wave_start' && e.stage === 'WAVE_2_CANTINA' && e.count === 6),
+    ev2.some((e) => e.kind === 'wave_start' && e.stage === 'WAVE_2_SALOON' && e.count === 6),
   );
   const wave2Living = manager.getLivingEnemies();
-  check('Wave 2 has 4 Stormtroopers + 2 Jet-Troopers', 
-    wave2Living.filter((e) => e.archetype === 'stormtrooper').length === 4 &&
+  check('Wave 2 has 4 Outpost Troopers + 2 Jet-Troopers', 
+    wave2Living.filter((e) => e.archetype === 'outpost_trooper').length === 4 &&
     wave2Living.filter((e) => e.archetype === 'jet_trooper').length === 2);
   check(
-    'Wave 2 objective waypoint is The Cantina (24, 18)',
+    'Wave 2 objective waypoint is Frontier Saloon (24, 18)',
     getShootoutObjective(quest).waypoint.x === 6 && getShootoutObjective(quest).waypoint.y === 0 ||
-      getShootoutObjective(quest).stage === 'WAVE_2_CANTINA',
+      getShootoutObjective(quest).stage === 'WAVE_2_SALOON',
   );
 
   // Defeat all 6 -> WAVE_3_LANDING_PAD.
@@ -654,8 +654,8 @@ section('F1. Contract -> Wave 1 -> Wave 2 -> Wave 3 -> Forge reward');
   );
   const wave3Living = manager.getLivingEnemies();
   check(
-    'Wave 3 has 1 Imperial Officer + 2 Heavy Troopers',
-    wave3Living.filter((e) => e.archetype === 'imperial_officer').length === 1 &&
+    'Wave 3 has 1 Commander + 2 Heavy Troopers',
+    wave3Living.filter((e) => e.archetype === 'commander').length === 1 &&
     wave3Living.filter((e) => e.archetype === 'heavy_trooper').length === 2,
   );
 
@@ -671,20 +671,20 @@ section('F1. Contract -> Wave 1 -> Wave 2 -> Wave 3 -> Forge reward');
     ev4.some((e) => e.kind === 'return_to_forge' && e.waypoint.x === -22 && e.waypoint.y === -24),
   );
   check(
-    'Forge trigger detects Mando at (-22, -24)',
+    'Forge trigger detects Hunter at (-22, -24)',
     isNearForgeTrigger({ x: -22, y: -24 }) && !isNearForgeTrigger({ x: 0, y: 30 }),
   );
 
-  // Claim Forge reward -> +1,500 Credits, beskarRank++, replayable Bounty Hunt.
+  // Claim Forge reward -> +1,500 Credits, titaniumRank++, replayable Bounty Hunt.
   const rewardEvents = claimForgeReward(quest);
   check('Transitioned to COMPLETED after claiming Forge reward', quest.stage === 'COMPLETED');
   check('Awarded +1,500 Credits', quest.credits === FORGE_REWARD_CREDITS);
-  check('Incremented beskarRank to 1', quest.beskarRank === 1);
+  check('Incremented titaniumRank to 1', quest.titaniumRank === 1);
   check('Unlocked replayable Bounty Hunt', quest.bountyHuntUnlocked === true);
   check(
-    'Emitted reward event with credits=1500, beskarRank=1',
+    'Emitted reward event with credits=1500, titaniumRank=1',
     rewardEvents.length === 1 && rewardEvents[0]?.kind === 'reward' &&
-      rewardEvents[0].credits === FORGE_REWARD_CREDITS && rewardEvents[0].beskarRank === 1,
+      rewardEvents[0].credits === FORGE_REWARD_CREDITS && rewardEvents[0].titaniumRank === 1,
   );
 }
 
@@ -692,10 +692,10 @@ section('F1. Contract -> Wave 1 -> Wave 2 -> Wave 3 -> Forge reward');
 // G. APP-LEVEL INTEGRATION UNDER NULLENGINE
 // ===========================================================================
 
-section('G. MandoApp — boots, fires, quest progression & stable render');
+section('G. HunterApp — boots, fires, quest progression & stable render');
 {
   const engine = new NullEngine();
-  const app = new MandoApp(engine, null);
+  const app = new HunterApp(engine, null);
 
   check('App boots in CONTRACT_AVAILABLE', app.quest.state.stage === 'CONTRACT_AVAILABLE');
 
@@ -707,22 +707,22 @@ section('G. MandoApp — boots, fires, quest progression & stable render');
     check('Bolt carries BLASTER_DAMAGE=35', app.bolts[0].damage === BLASTER_DAMAGE);
   }
 
-  // Accept the contract by walking into Guild Hall.
-  app.mando.x = -26;
-  app.mando.y = 16;
+  // Accept the contract by walking into Syndicate Hall.
+  app.hunter.x = -26;
+  app.hunter.y = 16;
   const acceptEvents = app.interact();
-  check('Interact at Guild Hall emits wave_start', acceptEvents.some((e) => e.kind === 'wave_start'));
+  check('Interact at Syndicate Hall emits wave_start', acceptEvents.some((e) => e.kind === 'wave_start'));
   check('Contract accepted -> WAVE_1_PLAZA', app.quest.state.stage === 'WAVE_1_PLAZA');
   check('Wave 1 spawns 5 enemies', app.enemyManager.getLivingEnemies().length === 5);
 
-  // Whistling Birds at the spawned wave.
+  // Micro-Missile Salvo at the spawned wave.
   app.handleKey('KeyQ', true);
   app.handleKey('KeyQ', false);
   check(
     'Birds launch locks ≤4 targets',
-    app.missiles.length > 0 && app.missiles.length <= WHISTLING_BIRDS_MAX_TARGETS,
+    app.missiles.length > 0 && app.missiles.length <= MICRO_MISSILE_SALVO_MAX_TARGETS,
   );
-  check('Birds set 12s cooldown', near(app.combat.birdsCooldownTimer, WHISTLING_BIRDS_COOLDOWN_S));
+  check('Birds set 12s cooldown', near(app.combat.birdsCooldownTimer, MICRO_MISSILE_SALVO_COOLDOWN_S));
 
   // Defeat all current-wave enemies via the frame loop -> advance through waves.
   function defeatAllCurrent(): void {
@@ -735,14 +735,14 @@ section('G. MandoApp — boots, fires, quest progression & stable render');
   }
   function stepFrames(n: number): void {
     for (let i = 0; i < n; i++) {
-      app.combat.health = MANDO_MAX_HEALTH;
+      app.combat.health = HUNTER_MAX_HEALTH;
       app.update(1 / 60);
     }
   }
 
   defeatAllCurrent();
   stepFrames(10);
-  check('Wave 1 cleared -> WAVE_2_CANTINA', app.quest.state.stage === 'WAVE_2_CANTINA');
+  check('Wave 1 cleared -> WAVE_2_SALOON', app.quest.state.stage === 'WAVE_2_SALOON');
 
   defeatAllCurrent();
   stepFrames(12);
@@ -752,21 +752,21 @@ section('G. MandoApp — boots, fires, quest progression & stable render');
   stepFrames(10);
   check('All waves cleared -> RETURN_TO_FORGE', app.quest.state.stage === 'RETURN_TO_FORGE');
 
-  // Claim the Beskar reward at the Forge.
-  app.mando.x = -22;
-  app.mando.y = -24;
+  // Claim the Titanium reward at the Forge.
+  app.hunter.x = -22;
+  app.hunter.y = -24;
   const rewardEvents = app.interact();
   check('E at Forge emits reward event', rewardEvents.some((e) => e.kind === 'reward'));
   check('Reward claim -> COMPLETED', app.quest.state.stage === 'COMPLETED');
   check('Credits credited (≥1500)', app.quest.state.credits >= FORGE_REWARD_CREDITS);
-  check('beskarRank incremented to 1', app.quest.state.beskarRank === 1);
+  check('titaniumRank incremented to 1', app.quest.state.titaniumRank === 1);
   check('Replayable Bounty Hunt unlocked', app.quest.state.bountyHuntUnlocked === true);
 
   // NullEngine stability: 120 frames + render.
   let framesOk = true;
   try {
     for (let i = 0; i < 60; i++) {
-      app.combat.health = MANDO_MAX_HEALTH;
+      app.combat.health = HUNTER_MAX_HEALTH;
       app.update(1 / 30);
       app.scene.render();
     }
@@ -794,8 +794,8 @@ section('G. MandoApp — boots, fires, quest progression & stable render');
 
 console.log(`\n${'='.repeat(58)}`);
 if (failures.length > 0) {
-  console.error(`💥 smoke-mandalorian-m2: ${failures.length} FAILURE(S):`);
+  console.error(`💥 smoke-frontier-m2: ${failures.length} FAILURE(S):`);
   for (const f of failures) console.error(`   - ${f}`);
   process.exit(1);
 }
-console.log(`🎉 smoke-mandalorian-m2: ALL ${passed} CHECKS GREEN`);
+console.log(`🎉 smoke-frontier-m2: ALL ${passed} CHECKS GREEN`);

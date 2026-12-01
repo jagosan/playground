@@ -1,27 +1,27 @@
 /**
- * Mandalorian: Nevarro Frontier — Main Application & Combat Wiring
+ * Frontier Bounty: Dustport — Main Application & Combat Wiring
  * (Spec 41 Phase 1 bootstrap + Phase 2 core loop/chase camera/landmark
  * discovery, extended by Spec 42 Phase 4 / TASK-PLAY-089d).
  *
- * `MandoApp` owns the Babylon scene and wires the complete Spec 42 combat
+ * `HunterApp` owns the Babylon scene and wires the complete Spec 42 combat
  * stack into one frame loop:
  *
  *   Controls  → LMB / F / Gamepad RT / Touch [🔥 FIRE]     → fireBlaster()
- *               Q    / Gamepad LB / Touch [✨ BIRDS]        → launchWhistlingBirds()
+ *               Q    / Gamepad LB / Touch [✨ BIRDS]        → launchMicroMissileSalvo()
  *               E    / Gamepad X  / Touch [🤝 INTERACT]     → quest.tryInteract()
  *               V    / HUD [🎥 VIEW]                        → cycleCameraPreset()
  *               U                                           → toggle HUD
  *               mouse drag / pointer lock                   → camera orbit
  *   Camera    → spring-damped third-person chase (presets chase/wide/close)
- *   Discovery → per-tick `NEVARRO_LANDMARKS` proximity sweep → chime + banner
+ *   Discovery → per-tick `DUSTPORT_LANDMARKS` proximity sweep → chime + banner
  *   HUD       → center reticle (amber hover / white hitmarker),
- *               bottom-left Beskar+HP bars & birds charge, top-right bounty
+ *               bottom-left Titanium+HP bars & birds charge, top-right bounty
  *               wave tracker, enemy counter, credits/ingots.
- *   Audio     → procedural MandoAudioSystem voices on every combat event.
+ *   Audio     → procedural HunterAudioSystem voices on every combat event.
  *
  * Strict invariants:
  * - The world construction path is 100% procedural (NullEngine-safe): the app
- *   can be constructed headless with `new MandoApp(new NullEngine(), null)`
+ *   can be constructed headless with `new HunterApp(new NullEngine(), null)`
  *   and driven frame-by-frame via `update(dt)` in smoke suites. Every
  *   window/document/navigator touch is feature-guarded.
  * - Simulation `dt` is hard-clamped to `MAX_FRAME_DT_S` (0.05 s).
@@ -35,52 +35,52 @@ import { FreeCamera } from '@babylonjs/core/Cameras/freeCamera.js';
 import { Vector3 } from '@babylonjs/core/Maths/math.vector.js';
 
 import {
-  NevarroWorldScene,
-  NEVARRO_LANDMARKS,
+  DustportWorldScene,
+  DUSTPORT_LANDMARKS,
   groundAt,
-} from '../world/NevarroWorldScene.ts';
+} from '../world/DustportWorldScene.ts';
 import {
-  createNevarroTown,
+  createDustportTown,
   createTownSurfaceQuery,
   getTownColliders,
-} from '../NevarroTown.ts';
-import type { NevarroTown } from '../NevarroTown.ts';
-import type { MandoStructureCollider, SurfaceQueryFn } from '../MandoPhysics.ts';
-import { createInitialMandoState, stepMandoPhysics } from '../MandoPhysics.ts';
-import type { MandoInputState, MandoPhysicsState } from '../MandoPhysics.ts';
+} from '../DustportTown.ts';
+import type { DustportTown } from '../DustportTown.ts';
+import type { HunterStructureCollider, SurfaceQueryFn } from '../HunterPhysics.ts';
+import { createInitialHunterState, stepHunterPhysics } from '../HunterPhysics.ts';
+import type { HunterInputState, HunterPhysicsState } from '../HunterPhysics.ts';
 import {
-  BESKAR_SHIELD_MAX,
-  MANDO_MAX_HEALTH,
-  WHISTLING_BIRDS_COOLDOWN_S,
-  createInitialMandoCombatState,
+  TITANIUM_SHIELD_MAX,
+  HUNTER_MAX_HEALTH,
+  MICRO_MISSILE_SALVO_COOLDOWN_S,
+  createInitialHunterCombatState,
   fireBlaster,
-  launchWhistlingBirds,
+  launchMicroMissileSalvo,
   stepBlasterBolts,
-  stepWhistlingBirdMissiles,
-  updateMandoCombat,
-  updateMandoRespawn,
+  stepMicroMissileProjectiles,
+  updateHunterCombat,
+  updateHunterRespawn,
 } from '../combat/BlasterCombat.ts';
 import type {
   BlasterBolt,
-  MandoCombatState,
-  MandoTarget,
-  WhistlingBirdMissile,
+  HunterCombatState,
+  HunterTarget,
+  MicroMissile,
 } from '../combat/BlasterCombat.ts';
-import { NevarroEnemyManager } from '../combat/NevarroEnemies.ts';
+import { DustportEnemyManager } from '../combat/DustportEnemies.ts';
 import {
-  NevarroShootoutQuest,
+  DustportShootoutQuest,
   isNearForgeTrigger,
-  isNearGuildHallTrigger,
-} from '../quests/NevarroShootoutQuest.ts';
-import type { QuestEvent } from '../quests/NevarroShootoutQuest.ts';
-import { MandalorianAvatar } from '../entities/MandalorianAvatar.ts';
-import { MandoHUD } from '../ui/MandoHUD.ts';
+  isNearSyndicateHallTrigger,
+} from '../quests/DustportShootoutQuest.ts';
+import type { QuestEvent } from '../quests/DustportShootoutQuest.ts';
+import { BountyHunterAvatar } from '../entities/BountyHunterAvatar.ts';
+import { HunterHUD } from '../ui/HunterHUD.ts';
 import type {
-  MandoCombatHudData,
-  MandoHUDData,
-  MandoReticleState,
-} from '../ui/MandoHUD.ts';
-import { MandoAudioSystem } from '../audio/MandoAudioSystem.ts';
+  HunterCombatHudData,
+  HunterHUDData,
+  HunterReticleState,
+} from '../ui/HunterHUD.ts';
+import { HunterAudioSystem } from '../audio/HunterAudioSystem.ts';
 
 // ============================================================================
 // CONTROL CONSTANTS
@@ -98,7 +98,7 @@ export const GAMEPAD_TRIGGER_THRESHOLD = 0.72;
 export const HITMARKER_DURATION_S = 0.15;
 /** Extra angular slack (radians) on the reticle hover cone test. */
 export const RETICLE_HOVER_ANGLE_MARGIN_RAD = 0.02;
-/** Muzzle offset ahead of Mando's feet along facing (meters). */
+/** Muzzle offset ahead of Hunter's feet along facing (meters). */
 export const MUZZLE_FORWARD_OFFSET_M = 0.6;
 
 // ----------------------------------------------------------------------------
@@ -108,7 +108,7 @@ export const MUZZLE_FORWARD_OFFSET_M = 0.6;
 /** Camera orbit orbit-pitch clamp (radians, physics z-up convention). */
 export const CAMERA_PITCH_MIN_RAD = -0.6;
 export const CAMERA_PITCH_MAX_RAD = 1.1;
-/** Camera look-at height above Mando's feet: shoulder/torso line (meters). */
+/** Camera look-at height above Hunter's feet: shoulder/torso line (meters). */
 export const CAMERA_TARGET_HEIGHT_M = 1.55;
 /** Look sensitivity in radians per pixel of mouse drag / pointer-lock delta. */
 export const CAMERA_LOOK_SENSITIVITY = 0.0042;
@@ -179,7 +179,7 @@ export interface ChaseCameraPose {
 /**
  * Pure chase-camera pose solver: the camera sits `distanceM` from the
  * shoulder target at orbit `yaw` (same convention as `heading`) and orbit
- * `pitch` (clamped), i.e. behind-and-above Mando by default.
+ * `pitch` (clamped), i.e. behind-and-above Hunter by default.
  */
 export function computeChaseCameraPose(
   pos: { x: number; y: number; z: number },
@@ -205,7 +205,7 @@ export function computeChaseCameraPose(
 // Landmark discovery tracker (Spec 41 §3 Phase 2)
 // ----------------------------------------------------------------------------
 
-/** Proximity-relevant subset of a `NEVARRO_LANDMARKS` registry entry. */
+/** Proximity-relevant subset of a `DUSTPORT_LANDMARKS` registry entry. */
 export interface LandmarkProximityLike {
   id: string;
   name: string;
@@ -280,13 +280,13 @@ export function gamepadButtonPressed(
 export function findReticleHoverTarget(
   pos: { x: number; y: number },
   heading: number,
-  targets: readonly MandoTarget[],
+  targets: readonly HunterTarget[],
   angleMargin: number = RETICLE_HOVER_ANGLE_MARGIN_RAD,
-): MandoTarget | null {
+): HunterTarget | null {
   const dirX = Math.cos(heading);
   const dirY = Math.sin(heading);
 
-  let best: MandoTarget | null = null;
+  let best: HunterTarget | null = null;
   let bestDist = Number.POSITIVE_INFINITY;
 
   for (let i = 0; i < targets.length; i++) {
@@ -314,22 +314,22 @@ export function findReticleHoverTarget(
 
 /**
  * Interact prompt visibility/content for the current stage & proximity
- * (Spec 42: accept Guild contract / claim Forge reward).
+ * (Spec 42: accept Syndicate contract / claim Forge reward).
  */
 export function computeInteractPrompt(
   stage: string,
   pos: { x: number; y: number },
 ): { show: boolean; text: string } {
-  const nearGuild = isNearGuildHallTrigger(pos);
+  const nearSyndicate = isNearSyndicateHallTrigger(pos);
   const nearForge = isNearForgeTrigger(pos);
 
-  if (stage === 'CONTRACT_AVAILABLE' && nearGuild) {
-    return { show: true, text: '[E] Accept Guild Contract' };
+  if (stage === 'CONTRACT_AVAILABLE' && nearSyndicate) {
+    return { show: true, text: '[E] Accept Syndicate Contract' };
   }
   if (stage === 'RETURN_TO_FORGE' && nearForge) {
-    return { show: true, text: '[E] Claim Beskar Reward at the Forge' };
+    return { show: true, text: '[E] Claim Titanium Reward at the Forge' };
   }
-  if (stage === 'COMPLETED' && nearGuild) {
+  if (stage === 'COMPLETED' && nearSyndicate) {
     return { show: true, text: '[E] New Bounty Hunt' };
   }
   return { show: false, text: '[E] Interact' };
@@ -340,43 +340,43 @@ export function computeInteractPrompt(
 // ============================================================================
 
 /**
- * Mandalorian application shell. Owns the Babylon scene, the procedural
- * Nevarro world, the Spec 42 combat/quest stack, HUD, audio, and input.
+ * Bounty Hunter application shell. Owns the Babylon scene, the procedural
+ * Dustport world, the Spec 42 combat/quest stack, HUD, audio, and input.
  */
-export class MandoApp {
+export class HunterApp {
   /** The Babylon engine driving this client. */
   public readonly engine: Engine;
   /** The active Babylon scene. */
   public readonly scene: Scene;
-  /** The procedural Nevarro world (terrain + town + atmosphere). */
-  public readonly world: NevarroWorldScene;
+  /** The procedural Dustport world (terrain + town + atmosphere). */
+  public readonly world: DustportWorldScene;
   /** Pure town geometry/collider model used for combat occlusion. */
-  public readonly town: NevarroTown;
-  public readonly colliders: readonly MandoStructureCollider[];
+  public readonly town: DustportTown;
+  public readonly colliders: readonly HunterStructureCollider[];
   public readonly surfaceQuery: SurfaceQueryFn;
 
-  /** Chase camera tracking Mando (left-click stays on Fire, no pointer lock). */
+  /** Chase camera tracking Hunter (left-click stays on Fire, no pointer lock). */
   public readonly camera: FreeCamera;
-  /** Procedural Beskar avatar rig bound to the physics state. */
-  public readonly avatar: MandalorianAvatar;
+  /** Procedural Titanium avatar rig bound to the physics state. */
+  public readonly avatar: BountyHunterAvatar;
   /** Enemy roster manager (Phase 2) driving the quest spawner role. */
-  public readonly enemyManager: NevarroEnemyManager;
+  public readonly enemyManager: DustportEnemyManager;
   /** Multi-stage shootout quest (Phase 3). */
-  public readonly quest: NevarroShootoutQuest;
-  /** Beskar combat HUD (Phase 4). */
-  public readonly hud: MandoHUD;
+  public readonly quest: DustportShootoutQuest;
+  /** Titanium combat HUD (Phase 4). */
+  public readonly hud: HunterHUD;
   /** Procedural combat audio synth (Phase 4). */
-  public readonly audio: MandoAudioSystem;
+  public readonly audio: HunterAudioSystem;
 
-  /** Live Mando physics state (x/y horizontal, z up). */
-  public mando: MandoPhysicsState;
-  /** Live Mando combat state (HP/Beskar/cooldowns/respawn). */
-  public readonly combat: MandoCombatState;
+  /** Live Hunter physics state (x/y horizontal, z up). */
+  public hunter: HunterPhysicsState;
+  /** Live Hunter combat state (HP/Titanium/cooldowns/respawn). */
+  public readonly combat: HunterCombatState;
 
   /** Player blaster bolts in flight. */
   public bolts: BlasterBolt[] = [];
-  /** Whistling Bird missiles in flight. */
-  public missiles: WhistlingBirdMissile[] = [];
+  /** Micro-Missile missiles in flight. */
+  public missiles: MicroMissile[] = [];
   /** Accumulated game time in seconds (drives regen/regen timers). */
   public gameTime = 0;
   public nextBoltId = 1;
@@ -412,7 +412,7 @@ export class MandoApp {
    * for NullEngine smoke suites — DOM input/HUD mounting is then skipped.
    * @param engine Babylon engine (WebGL2 in browser, NullEngine in tests).
    * @param canvas The render canvas for mouse input (optional headless).
-   * @param hudContainer HUD mount element; defaults to `#mando-hud` in-browser.
+   * @param hudContainer HUD mount element; defaults to `#hunter-hud` in-browser.
    */
   constructor(
     engine: Engine,
@@ -421,24 +421,24 @@ export class MandoApp {
   ) {
     this.engine = engine;
     this.scene = new Scene(engine);
-    this.world = new NevarroWorldScene(this.scene);
+    this.world = new DustportWorldScene(this.scene);
 
-    this.town = createNevarroTown();
+    this.town = createDustportTown();
     this.colliders = getTownColliders(this.town);
     this.surfaceQuery = createTownSurfaceQuery(this.town);
 
-    // Spawn just outside the Guild Hall contract trigger at (-26, 16).
-    this.mando = createInitialMandoState({ x: -14, y: 14, z: 0 });
-    this.mando.z = this.surfaceQuery(this.mando.x, this.mando.y, 10).floorZ;
-    this.combat = createInitialMandoCombatState({
-      respawnPosition: { x: -14, y: 14, z: this.mando.z },
+    // Spawn just outside the Syndicate Hall contract trigger at (-26, 16).
+    this.hunter = createInitialHunterState({ x: -14, y: 14, z: 0 });
+    this.hunter.z = this.surfaceQuery(this.hunter.x, this.hunter.y, 10).floorZ;
+    this.combat = createInitialHunterCombatState({
+      respawnPosition: { x: -14, y: 14, z: this.hunter.z },
     });
 
-    // Orbit yaw starts locked in behind Mando's facing; the chase-camera
+    // Orbit yaw starts locked in behind Hunter's facing; the chase-camera
     // smooth state self-initializes on the first `updateChaseCamera` call.
-    this.cameraYaw = this.mando.heading;
+    this.cameraYaw = this.hunter.heading;
     const initialPose = computeChaseCameraPose(
-      this.mando,
+      this.hunter,
       this.cameraYaw,
       this.cameraPitch,
       CAMERA_PRESETS[this.cameraPreset],
@@ -455,7 +455,7 @@ export class MandoApp {
     );
 
     this.camera = new FreeCamera(
-      'mando-chase-cam',
+      'hunter-chase-cam',
       new Vector3(
         initialPose.position.x,
         initialPose.position.z,
@@ -467,21 +467,21 @@ export class MandoApp {
     this.camera.maxZ = 600;
     this.scene.activeCamera = this.camera;
 
-    this.avatar = new MandalorianAvatar(this.scene);
-    this.enemyManager = new NevarroEnemyManager({
+    this.avatar = new BountyHunterAvatar(this.scene);
+    this.enemyManager = new DustportEnemyManager({
       scene: this.scene,
       colliders: this.colliders,
       surfaceQuery: this.surfaceQuery,
     });
-    this.quest = new NevarroShootoutQuest(this.enemyManager, { scene: this.scene });
+    this.quest = new DustportShootoutQuest(this.enemyManager, { scene: this.scene });
 
     const container =
       hudContainer !== undefined
         ? hudContainer
         : canvas && typeof document !== 'undefined'
-          ? document.getElementById('mando-hud')
+          ? document.getElementById('hunter-hud')
           : null;
-    this.hud = new MandoHUD(container, {
+    this.hud = new HunterHUD(container, {
       onFire: () => {
         this.fire();
       },
@@ -497,7 +497,7 @@ export class MandoApp {
       },
     });
 
-    this.audio = new MandoAudioSystem();
+    this.audio = new HunterAudioSystem();
 
     if (canvas) {
       this.attachInputHandlers(canvas);
@@ -645,7 +645,7 @@ export class MandoApp {
 
   /**
    * Apply a raw mouse look delta (pixels) to the camera orbit: dragging
-   * right orbits the camera around Mando to the left (yaw decreases) and
+   * right orbits the camera around Hunter to the left (yaw decreases) and
    * dragging up raises the camera (pitch increases, clamped to
    * `[-0.6, 1.1]` rad). Headless-testable — no DOM required.
    */
@@ -684,20 +684,20 @@ export class MandoApp {
   public discoverLandmark(landmark: LandmarkProximityLike): boolean {
     if (this.visitedLandmarks.has(landmark.id)) return false;
     this.visitedLandmarks.add(landmark.id);
-    this._discoveryBannerText = `DISCOVERED: ${landmark.name.toUpperCase()} (${this.visitedLandmarks.size}/${NEVARRO_LANDMARKS.length})`;
+    this._discoveryBannerText = `DISCOVERED: ${landmark.name.toUpperCase()} (${this.visitedLandmarks.size}/${DUSTPORT_LANDMARKS.length})`;
     this._discoveryBannerTimer = DISCOVERY_BANNER_DURATION_S;
     this.audio.playDiscoveryChime();
     return true;
   }
 
   /**
-   * Per-tick landmark proximity sweep against `NEVARRO_LANDMARKS`.
+   * Per-tick landmark proximity sweep against `DUSTPORT_LANDMARKS`.
    * Returns the landmark newly discovered this tick, if any.
    */
   public tickLandmarkDiscovery(): LandmarkProximityLike | null {
     const found = findUndiscoveredLandmarkAt(
-      this.mando,
-      NEVARRO_LANDMARKS,
+      this.hunter,
+      DUSTPORT_LANDMARKS,
       this.visitedLandmarks,
     );
     if (found === null) return null;
@@ -712,7 +712,7 @@ export class MandoApp {
   private updateChaseCamera(dt: number): void {
     const preset = CAMERA_PRESETS[this.cameraPreset];
     const pose = computeChaseCameraPose(
-      this.mando,
+      this.hunter,
       this.cameraYaw,
       this.cameraPitch,
       preset,
@@ -762,12 +762,12 @@ export class MandoApp {
 
   /** Muzzle position derived from live physics state + facing heading. */
   public getMuzzlePosition(): { x: number; y: number; z: number } {
-    const fx = Math.cos(this.mando.heading);
-    const fy = Math.sin(this.mando.heading);
+    const fx = Math.cos(this.hunter.heading);
+    const fy = Math.sin(this.hunter.heading);
     return {
-      x: this.mando.x + fx * MUZZLE_FORWARD_OFFSET_M,
-      y: this.mando.y + fy * MUZZLE_FORWARD_OFFSET_M,
-      z: this.mando.z + MUZZLE_HEIGHT_M,
+      x: this.hunter.x + fx * MUZZLE_FORWARD_OFFSET_M,
+      y: this.hunter.y + fy * MUZZLE_FORWARD_OFFSET_M,
+      z: this.hunter.z + MUZZLE_HEIGHT_M,
     };
   }
 
@@ -778,8 +778,8 @@ export class MandoApp {
   public fire(): BlasterBolt | null {
     if (this.combat.isRespawning) return null;
     const dir = {
-      x: Math.cos(this.mando.heading),
-      y: Math.sin(this.mando.heading),
+      x: Math.cos(this.hunter.heading),
+      y: Math.sin(this.hunter.heading),
       z: 0,
     };
     const bolt = fireBlaster(
@@ -796,13 +796,13 @@ export class MandoApp {
   }
 
   /**
-   * Launch the Whistling Birds salvo (Q / LB / [✨ BIRDS]) — locks up to 4
+   * Launch the Micro-Missile Salvo salvo (Q / LB / [✨ BIRDS]) — locks up to 4
    * nearest living targets within scan radius. Returns launched missiles
    * (empty when on cooldown or no targets).
    */
-  public launchBirds(): WhistlingBirdMissile[] {
+  public launchBirds(): MicroMissile[] {
     if (this.combat.isRespawning) return [];
-    const launched = launchWhistlingBirds(
+    const launched = launchMicroMissileSalvo(
       this.combat,
       this.getMuzzlePosition(),
       this.enemyManager.getLivingEnemies(),
@@ -811,17 +811,17 @@ export class MandoApp {
     if (launched.length === 0) return launched;
     this.nextBirdId += launched.length;
     this.missiles.push(...launched);
-    this.audio.playWhistlingBirds();
+    this.audio.playMicroMissileSalvo();
     return launched;
   }
 
   /**
-   * Interact (E / X / [🤝 INTERACT]): accept the Guild contract at Guild Hall
+   * Interact (E / X / [🤝 INTERACT]): accept the Syndicate contract at Syndicate Hall
    * or claim the Forge reward when in `RETURN_TO_FORGE`. Routes quest events
    * into audio feedback and returns them to the caller.
    */
   public interact(): QuestEvent[] {
-    const events = this.quest.tryInteract(this.mando);
+    const events = this.quest.tryInteract(this.hunter);
     return this.handleQuestEvents(events);
   }
 
@@ -839,11 +839,11 @@ export class MandoApp {
   // ==========================================================================
 
   /** Reticle state: white hitmarker flash wins over amber enemy hover. */
-  public getReticleState(): MandoReticleState {
+  public getReticleState(): HunterReticleState {
     if (this._hitmarkerTimer > 0) return 'hit';
     const hover = findReticleHoverTarget(
-      this.mando,
-      this.mando.heading,
+      this.hunter,
+      this.hunter.heading,
       this.enemyManager.getLivingEnemies(),
     );
     return hover ? 'hover' : 'idle';
@@ -852,30 +852,30 @@ export class MandoApp {
   /** Push one HUD frame from live quest/combat/physics state. */
   public pushHudFrame(): void {
     const objective = this.quest.getObjective();
-    const prompt = computeInteractPrompt(this.quest.state.stage, this.mando);
+    const prompt = computeInteractPrompt(this.quest.state.stage, this.hunter);
 
-    const data: MandoHUDData = {
-      jetpackFuel: this.mando.jetpackFuel,
-      altitudeM: Math.max(0, this.mando.z - groundAt(this.mando.x, this.mando.y)),
-      isJetpacking: this.mando.isJetpacking,
+    const data: HunterHUDData = {
+      jetpackFuel: this.hunter.jetpackFuel,
+      altitudeM: Math.max(0, this.hunter.z - groundAt(this.hunter.x, this.hunter.y)),
+      isJetpacking: this.hunter.isJetpacking,
       visitedLandmarks: this.visitedLandmarks,
-      landmarks: NEVARRO_LANDMARKS,
+      landmarks: DUSTPORT_LANDMARKS,
       discoveryText: this.discoveryBannerText,
     };
 
-    const combatData: MandoCombatHudData = {
+    const combatData: HunterCombatHudData = {
       health: this.combat.health,
-      maxHealth: MANDO_MAX_HEALTH,
-      beskarShield: this.combat.beskarShield,
-      maxBeskarShield: BESKAR_SHIELD_MAX,
+      maxHealth: HUNTER_MAX_HEALTH,
+      titaniumShield: this.combat.titaniumShield,
+      maxTitaniumShield: TITANIUM_SHIELD_MAX,
       birdsCooldownS: this.combat.birdsCooldownTimer,
-      birdsCooldownTotalS: WHISTLING_BIRDS_COOLDOWN_S,
+      birdsCooldownTotalS: MICRO_MISSILE_SALVO_COOLDOWN_S,
       objectiveTitle: objective.title,
       waveStage: objective.stage,
       enemiesRemaining: objective.remainingEnemies,
       enemiesTotal: objective.totalEnemies,
       credits: this.quest.state.credits,
-      beskarIngots: this.quest.state.beskarRank,
+      titaniumIngots: this.quest.state.titaniumRank,
       reticle: this.getReticleState(),
       showInteractPrompt: prompt.show,
       interactText: prompt.text,
@@ -906,7 +906,7 @@ export class MandoApp {
     if (gp.interact) this.interact();
 
     // 2. Movement physics (WASD world-relative, Shift sprint, Space jetpack).
-    const input: MandoInputState = {
+    const input: HunterInputState = {
       forward:
         (this._keys.has('KeyW') || this._keys.has('ArrowUp') ? 1 : 0) -
         (this._keys.has('KeyS') || this._keys.has('ArrowDown') ? 1 : 0),
@@ -917,8 +917,8 @@ export class MandoApp {
       jetpack: this._keys.has('Space'),
       cameraYaw: this.cameraYaw,
     };
-    this.mando = stepMandoPhysics(
-      this.mando,
+    this.hunter = stepHunterPhysics(
+      this.hunter,
       input,
       step,
       this.surfaceQuery,
@@ -927,12 +927,12 @@ export class MandoApp {
     );
 
     // 3. Combat timers + kid-friendly respawn state machine.
-    updateMandoCombat(this.combat, step, this.gameTime);
-    const respawn = updateMandoRespawn(this.combat, step);
+    updateHunterCombat(this.combat, step, this.gameTime);
+    const respawn = updateHunterRespawn(this.combat, step);
     if (respawn.respawned) {
       const rp = this.combat.respawnPosition;
-      this.mando = {
-        ...this.mando,
+      this.hunter = {
+        ...this.hunter,
         x: rp.x,
         y: rp.y,
         z: rp.z,
@@ -946,21 +946,21 @@ export class MandoApp {
       this.quest.resetCurrentWave();
     }
 
-    // 4. Enemy AI + enemy bolts (Beskar deflection audio on absorbed hits).
+    // 4. Enemy AI + enemy bolts (Titanium deflection audio on absorbed hits).
     if (!this.combat.isRespawning) {
       const enemyStep = this.enemyManager.update(
         step,
-        this.mando,
+        this.hunter,
         this.combat,
         this.gameTime,
       );
       for (const impact of enemyStep.impacts) {
-        if (impact.kind === 'mando' && impact.damageResult?.deflected) {
-          this.audio.playBeskarDeflect();
+        if (impact.kind === 'hunter' && impact.damageResult?.deflected) {
+          this.audio.playTitaniumDeflect();
         }
       }
 
-      // 5. Player bolts & Whistling Birds vs world + enemies (hitmarkers).
+      // 5. Player bolts & Micro-Missile Salvo vs world + enemies (hitmarkers).
       const targets = this.enemyManager.getLivingEnemies();
 
       const boltStep = stepBlasterBolts(this.bolts, step, this.colliders, targets);
@@ -969,7 +969,7 @@ export class MandoApp {
         if (impact.kind === 'enemy') this._hitmarkerTimer = HITMARKER_DURATION_S;
       }
 
-      const missileStep = stepWhistlingBirdMissiles(
+      const missileStep = stepMicroMissileProjectiles(
         this.missiles,
         step,
         this.colliders,
@@ -984,9 +984,9 @@ export class MandoApp {
     // 6. Quest state machine (waves, drops, pickups, walk-in triggers).
     const questEvents = this.quest.update(
       step,
-      this.mando,
+      this.hunter,
       this.combat,
-      this.mando,
+      this.hunter,
     );
     this.lastFrameQuestEvents = questEvents;
     if (questEvents.length > 0) this.handleQuestEvents(questEvents);
@@ -1007,10 +1007,10 @@ export class MandoApp {
 
   /** Mirror physics state onto the avatar rig (physics z-up → Babylon Y-up). */
   private syncAvatar(dt: number): void {
-    // Coordinate mapping: MandoPhysics (x,y,z) with z vertical -> Babylon (x,z,y).
-    this.avatar.root.position.set(this.mando.x, this.mando.z, this.mando.y);
-    this.avatar.root.rotation.y = this.mando.heading;
-    this.avatar.update(this.mando, dt);
+    // Coordinate mapping: HunterPhysics (x,y,z) with z vertical -> Babylon (x,z,y).
+    this.avatar.root.position.set(this.hunter.x, this.hunter.z, this.hunter.y);
+    this.avatar.root.rotation.y = this.hunter.heading;
+    this.avatar.update(this.hunter, dt);
 
     // Third-person spring-damped chase camera (Spec 41 Phase 2).
     this.updateChaseCamera(dt);

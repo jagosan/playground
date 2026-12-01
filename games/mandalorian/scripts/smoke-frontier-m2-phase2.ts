@@ -2,65 +2,65 @@
  * Spec 42 Phase 2 smoke verification suite (TASK-PLAY-089b)
  *
  * Headless, pure-procedural NullEngine-safe verification of
- * `combat/NevarroEnemies.ts` — Imperial & Guild Hostiles.
+ * `combat/DustportEnemies.ts` — Syndicate Hostiles.
  *
- * Runs under `npx tsx scripts/smoke-mandalorian-m2-phase2.ts`
+ * Runs under `npx tsx scripts/smoke-frontier-m2-phase2.ts`
  * (exit 0 == all green). Zero DOM/canvas/GLB dependencies.
  *
  * Covers every Spec 42 §3 Phase 2 requirement:
  *
  *   A. Archetype Specs & Constants:
- *      - `stormtrooper`: HP 60, walkSpeed 3.4 m/s, burst fire
+ *      - `outpost_trooper`: HP 60, walkSpeed 3.4 m/s, burst fire
  *      - `heavy_trooper`: HP 130, walkSpeed 2.6 m/s, rapid suppressive fire
  *      - `jet_trooper`: HP 80, winged pack, vertical hover hops onto rooftops
- *      - `imperial_officer`: HP 240, cape, boss bar on HUD, Death Trooper escorts
- *   B. NullEngine Procedural Babylon.js Mesh Hierarchy (`NevarroEnemyAvatar`):
- *      - Builds all 4 archetypes + Death Trooper escort variant under NullEngine
+ *      - `commander`: HP 240, cape, boss bar on HUD, Enforcer escorts
+ *   B. NullEngine Procedural Babylon.js Mesh Hierarchy (`DustportEnemyAvatar`):
+ *      - Builds all 4 archetypes + Enforcer escort variant under NullEngine
  *      - Verifies armor, helmet, visor, weapon, winged pack, cape, and muzzleGlow parts
  *   C. AI State Machine (`patrol` -> `alert` -> `advance` -> `strafe_cover` -> `fire` -> `defeated`):
  *      - Telegraphs shots (`0.35s` muzzle charge glow) before bolt release
- *      - Respects `NevarroTown` building AABB/cylinder collision without walking through walls
+ *      - Respects `DustportTown` building AABB/cylinder collision without walking through walls
  *      - Jet Trooper executes vertical hover hops and lands on walkable rooftops
- *      - Interoperates seamlessly with `BlasterCombat` (player bolts & Whistling Birds)
+ *      - Interoperates seamlessly with `BlasterCombat` (player bolts & Micro-Missile Salvo)
  */
 
 import { NullEngine } from '@babylonjs/core/Engines/nullEngine.js';
 import { Scene } from '@babylonjs/core/scene.js';
 
 import {
-  STORMTROOPER_HP,
-  STORMTROOPER_WALK_SPEED,
+  OUTPOST_TROOPER_HP,
+  OUTPOST_TROOPER_WALK_SPEED,
   HEAVY_TROOPER_HP,
   HEAVY_TROOPER_WALK_SPEED,
   JET_TROOPER_HP,
-  IMPERIAL_OFFICER_HP,
+  COMMANDER_HP,
   MUZZLE_TELEGRAPH_DURATION_S,
   ENEMY_ARCHETYPE_SPECS,
   getEnemyArchetypeSpec,
   createEnemyState,
-  createImperialOfficerSquad,
+  createCommanderSquad,
   stepEnemyAI,
   stepEnemyBlasterBolts,
-  NevarroEnemyAvatar,
-  NevarroEnemyManager,
-  verifyNevarroEnemyConstants,
+  DustportEnemyAvatar,
+  DustportEnemyManager,
+  verifyDustportEnemyConstants,
   type EnemyArchetype,
-} from '../src/combat/NevarroEnemies.ts';
+} from '../src/combat/DustportEnemies.ts';
 
 import {
-  createInitialMandoCombatState,
+  createInitialHunterCombatState,
   fireBlaster,
   stepBlasterBolts,
-  launchWhistlingBirds,
-  stepWhistlingBirdMissiles,
+  launchMicroMissileSalvo,
+  stepMicroMissileProjectiles,
 } from '../src/combat/BlasterCombat.ts';
 
 import {
-  createNevarroTown,
+  createDustportTown,
   getTownColliders,
-} from '../src/NevarroTown.ts';
+} from '../src/DustportTown.ts';
 
-import type { MandoStructureCollider } from '../src/MandoPhysics.ts';
+import type { HunterStructureCollider } from '../src/HunterPhysics.ts';
 
 // ---------------------------------------------------------------------------
 // Check bookkeeping
@@ -92,39 +92,39 @@ const near = (a: number, b: number, eps = 1e-5): boolean =>
 
 section('A1. Enemy Archetype Constants');
 {
-  check('verifyNevarroEnemyConstants() green', verifyNevarroEnemyConstants());
-  check('STORMTROOPER_HP = 60', STORMTROOPER_HP === 60);
-  check('STORMTROOPER_WALK_SPEED = 3.4 m/s', near(STORMTROOPER_WALK_SPEED, 3.4));
+  check('verifyDustportEnemyConstants() green', verifyDustportEnemyConstants());
+  check('OUTPOST_TROOPER_HP = 60', OUTPOST_TROOPER_HP === 60);
+  check('OUTPOST_TROOPER_WALK_SPEED = 3.4 m/s', near(OUTPOST_TROOPER_WALK_SPEED, 3.4));
   check('HEAVY_TROOPER_HP = 130', HEAVY_TROOPER_HP === 130);
   check('HEAVY_TROOPER_WALK_SPEED = 2.6 m/s', near(HEAVY_TROOPER_WALK_SPEED, 2.6));
   check('JET_TROOPER_HP = 80', JET_TROOPER_HP === 80);
-  check('IMPERIAL_OFFICER_HP = 240', IMPERIAL_OFFICER_HP === 240);
+  check('COMMANDER_HP = 240', COMMANDER_HP === 240);
   check('MUZZLE_TELEGRAPH_DURATION_S = 0.35s', near(MUZZLE_TELEGRAPH_DURATION_S, 0.35));
 
-  const storm = getEnemyArchetypeSpec('stormtrooper');
+  const storm = getEnemyArchetypeSpec('outpost_trooper');
   const heavy = getEnemyArchetypeSpec('heavy_trooper');
   const jet = getEnemyArchetypeSpec('jet_trooper');
-  const officer = getEnemyArchetypeSpec('imperial_officer');
+  const officer = getEnemyArchetypeSpec('commander');
 
-  check('Stormtrooper uses burst fire', storm.firePattern === 'burst' && storm.burstCount === 3);
+  check('Outpost Trooper uses burst fire', storm.firePattern === 'burst' && storm.burstCount === 3);
   check(
     'Heavy Trooper uses rapid suppressive fire',
     heavy.firePattern === 'rapid_suppressive' && heavy.burstCount >= 5,
   );
   check('Jet Trooper has canJetHop = true', jet.canJetHop === true);
-  check('Imperial Officer hasBossBar = true', officer.hasBossBar === true);
+  check('Commander hasBossBar = true', officer.hasBossBar === true);
 }
 
-section('A2. Imperial Officer + Death Trooper Escort Squad');
+section('A2. Commander + Enforcer Escort Squad');
 {
-  const squad = createImperialOfficerSquad('officer-landing-pad', 58, -10, 1.2, 2);
-  check('Squad contains 1 Officer + 2 Death Trooper escorts (3 total)', squad.length === 3);
+  const squad = createCommanderSquad('officer-landing-pad', 58, -10, 1.2, 2);
+  check('Squad contains 1 Officer + 2 Enforcer escorts (3 total)', squad.length === 3);
   const officer = squad[0];
   const escort1 = squad[1];
   const escort2 = squad[2];
-  check('Leader is imperial_officer with HP 240 & boss bar', officer?.archetype === 'imperial_officer' && officer.health === 240 && officer.hasBossBar);
-  check('Escort 1 is marked isDeathTrooperEscort', Boolean(escort1?.isDeathTrooperEscort) && escort1?.escortLeaderId === 'officer-landing-pad');
-  check('Escort 2 is marked isDeathTrooperEscort', Boolean(escort2?.isDeathTrooperEscort) && escort2?.escortLeaderId === 'officer-landing-pad');
+  check('Leader is commander with HP 240 & boss bar', officer?.archetype === 'commander' && officer.health === 240 && officer.hasBossBar);
+  check('Escort 1 is marked isEnforcerEscort', Boolean(escort1?.isEnforcerEscort) && escort1?.escortLeaderId === 'officer-landing-pad');
+  check('Escort 2 is marked isEnforcerEscort', Boolean(escort2?.isEnforcerEscort) && escort2?.escortLeaderId === 'officer-landing-pad');
 }
 
 // ===========================================================================
@@ -137,15 +137,15 @@ section('B1. Procedural Mesh Hierarchy under NullEngine');
   const scene = new Scene(engine);
 
   const archetypes: EnemyArchetype[] = [
-    'stormtrooper',
+    'outpost_trooper',
     'heavy_trooper',
     'jet_trooper',
-    'imperial_officer',
+    'commander',
   ];
 
   for (const arch of archetypes) {
     const state = createEnemyState({ id: `test-${arch}`, archetype: arch, x: 5, y: 6, z: 0 });
-    const avatar = new NevarroEnemyAvatar(scene, state.id, arch);
+    const avatar = new DustportEnemyAvatar(scene, state.id, arch);
     avatar.update(state);
 
     check(`${arch}: root node created`, avatar.root !== null && avatar.root !== undefined);
@@ -160,8 +160,8 @@ section('B1. Procedural Mesh Hierarchy under NullEngine');
           avatar.parts.wingRight !== undefined,
       );
     }
-    if (arch === 'imperial_officer') {
-      check('imperial_officer: command cape part exists', avatar.parts.cape !== undefined);
+    if (arch === 'commander') {
+      check('commander: command cape part exists', avatar.parts.cape !== undefined);
     }
     if (arch === 'heavy_trooper') {
       check(
@@ -195,7 +195,7 @@ section('C1. Full AI State Machine Transitions & 0.35s Telegraph');
 {
   const trooper = createEnemyState({
     id: 'st-1',
-    archetype: 'stormtrooper',
+    archetype: 'outpost_trooper',
     x: 0,
     y: 0,
     z: 0,
@@ -248,7 +248,7 @@ section('C1. Full AI State Machine Transitions & 0.35s Telegraph');
     const res = stepEnemyAI(trooper, { x: 18, y: 0, z: 0 }, 0.05, []);
     totalBurstBolts += res.spawnedBolts.length;
   }
-  check('Stormtrooper fired 3-bolt burst after 0.35s telegraph', totalBurstBolts === 3, `got ${totalBurstBolts}`);
+  check('Outpost Trooper fired 3-bolt burst after 0.35s telegraph', totalBurstBolts === 3, `got ${totalBurstBolts}`);
   check('Returned to strafe_cover after burst completion', trooper.aiState === 'strafe_cover');
 
   // 8. Reduce health to 0 -> transitions to defeated
@@ -259,9 +259,9 @@ section('C1. Full AI State Machine Transitions & 0.35s Telegraph');
 
 section('C2. Building AABB Collision Respect (Enemies Never Walk Through Walls)');
 {
-  const guildWall: MandoStructureCollider = {
+  const syndicateWall: HunterStructureCollider = {
     kind: 'aabb',
-    id: 'bounty-hunters-guild',
+    id: 'bounty-hunters-syndicate',
     minX: 4.0,
     maxX: 12.0,
     minY: -4.0,
@@ -283,12 +283,12 @@ section('C2. Building AABB Collision Respect (Enemies Never Walk Through Walls)'
 
   let penetratedWall = false;
   for (let i = 0; i < 160; i++) {
-    stepEnemyAI(heavy, { x: 20, y: 0, z: 0 }, 1 / 60, [guildWall]);
+    stepEnemyAI(heavy, { x: 20, y: 0, z: 0 }, 1 / 60, [syndicateWall]);
     if (
-      heavy.x > guildWall.minX - heavy.collisionRadius + 1e-4 &&
-      heavy.x < guildWall.maxX + heavy.collisionRadius - 1e-4 &&
-      heavy.y > guildWall.minY - heavy.collisionRadius + 1e-4 &&
-      heavy.y < guildWall.maxY + heavy.collisionRadius - 1e-4
+      heavy.x > syndicateWall.minX - heavy.collisionRadius + 1e-4 &&
+      heavy.x < syndicateWall.maxX + heavy.collisionRadius - 1e-4 &&
+      heavy.y > syndicateWall.minY - heavy.collisionRadius + 1e-4 &&
+      heavy.y < syndicateWall.maxY + heavy.collisionRadius - 1e-4
     ) {
       penetratedWall = true;
     }
@@ -304,10 +304,10 @@ section('C2. Building AABB Collision Respect (Enemies Never Walk Through Walls)'
 
 section('C3. Jet Trooper Vertical Hover Hops & Rooftop Engagement');
 {
-  const town = createNevarroTown();
+  const town = createDustportTown();
   const colliders = getTownColliders(town);
 
-  // Place Jet Trooper near The Cantina (24, 18, radius 10, roofZ = 5.2m) while Mando is on the Cantina roof
+  // Place Jet Trooper near Frontier Saloon (24, 18, radius 10, roofZ = 5.2m) while Hunter is on the Frontier Saloon roof
   const jet = createEnemyState({
     id: 'jt-1',
     archetype: 'jet_trooper',
@@ -317,47 +317,47 @@ section('C3. Jet Trooper Vertical Hover Hops & Rooftop Engagement');
     aiState: 'advance',
   });
 
-  const mandoOnCantinaRoof = { x: 24.0, y: 18.0, z: 5.2 };
+  const hunterOnSaloonRoof = { x: 24.0, y: 18.0, z: 5.2 };
   let maxZ = 0;
   let hopped = false;
 
   for (let i = 0; i < 90; i++) {
-    stepEnemyAI(jet, mandoOnCantinaRoof, 1 / 60, colliders);
+    stepEnemyAI(jet, hunterOnSaloonRoof, 1 / 60, colliders);
     if (jet.isJetHopping) hopped = true;
     if (jet.z > maxZ) maxZ = jet.z;
   }
 
   check('Jet Trooper triggered vertical hover hop', hopped);
-  check('Jet Trooper climbed above Cantina rooftop height (> 5.2m)', maxZ > 5.2, `maxZ=${maxZ.toFixed(2)}m`);
+  check('Jet Trooper climbed above Saloon rooftop height (> 5.2m)', maxZ > 5.2, `maxZ=${maxZ.toFixed(2)}m`);
 
-  // Position Jet Trooper directly over Cantina roof footprint and let him settle onto the roof
+  // Position Jet Trooper directly over Saloon roof footprint and let him settle onto the roof
   jet.x = 24.0;
   jet.y = 18.0;
   for (let i = 0; i < 120; i++) {
-    stepEnemyAI(jet, mandoOnCantinaRoof, 1 / 60, colliders);
+    stepEnemyAI(jet, hunterOnSaloonRoof, 1 / 60, colliders);
   }
   check(
-    'Jet Trooper landed on Cantina walkable rooftop (z = 5.2m)',
-    jet.isGrounded && near(jet.z, 5.2, 0.05) && jet.standingOnStructureId === 'the-cantina',
+    'Jet Trooper landed on Saloon walkable rooftop (z = 5.2m)',
+    jet.isGrounded && near(jet.z, 5.2, 0.05) && jet.standingOnStructureId === 'the-saloon',
     `z=${jet.z.toFixed(2)}, struct=${jet.standingOnStructureId}`,
   );
 }
 
-section('C4. NevarroEnemyManager + BlasterCombat Integration');
+section('C4. DustportEnemyManager + BlasterCombat Integration');
 {
   const engine = new NullEngine({ renderWidth: 64, renderHeight: 64 } as never);
   const scene = new Scene(engine);
-  const town = createNevarroTown();
+  const town = createDustportTown();
   const colliders = getTownColliders(town);
 
-  const manager = new NevarroEnemyManager({ scene, colliders });
-  const mandoCombat = createInitialMandoCombatState();
+  const manager = new DustportEnemyManager({ scene, colliders });
+  const hunterCombat = createInitialHunterCombatState();
   const playerPos = { x: 0, y: -10, z: 0 };
 
-  // Spawn 1 Stormtrooper and 1 Imperial Officer squad
+  // Spawn 1 Outpost Trooper and 1 Commander squad
   const st = manager.spawnEnemy({
     id: 'st-plaza',
-    archetype: 'stormtrooper',
+    archetype: 'outpost_trooper',
     x: 6,
     y: -10,
     aiState: 'strafe_cover',
@@ -367,34 +367,34 @@ section('C4. NevarroEnemyManager + BlasterCombat Integration');
 
   manager.spawnOfficerWithEscorts('boss-officer', 58, -10, 1.2, 2);
   check('Manager reports active boss for HUD boss bar', manager.getActiveBoss()?.id === 'boss-officer');
-  check('Total living enemies = 4 (1 stormtrooper + 1 officer + 2 escorts)', manager.getLivingEnemies().length === 4);
+  check('Total living enemies = 4 (1 outpost_trooper + 1 officer + 2 escorts)', manager.getLivingEnemies().length === 4);
 
-  // Step manager until stormtrooper telegraphs and fires at Mando, and bolt hits Mando's Beskar shield
-  let mandoHit = false;
+  // Step manager until outpost_trooper telegraphs and fires at Hunter, and bolt hits Hunter's Titanium shield
+  let hunterHit = false;
   for (let i = 0; i < 90; i++) {
-    const res = manager.update(1 / 60, playerPos, mandoCombat, i / 60);
-    if (res.impacts.some((im) => im.kind === 'mando')) {
-      mandoHit = true;
+    const res = manager.update(1 / 60, playerPos, hunterCombat, i / 60);
+    if (res.impacts.some((im) => im.kind === 'hunter')) {
+      hunterHit = true;
       break;
     }
   }
-  check('Enemy bolt struck Mando and was absorbed by Beskar shield', mandoHit && mandoCombat.beskarShield < 50 && mandoCombat.health === 100);
+  check('Enemy bolt struck Hunter and was absorbed by Titanium shield', hunterHit && hunterCombat.titaniumShield < 50 && hunterCombat.health === 100);
 
-  // Now Mando fires Whistling Birds at the nearby stormtrooper (HP 60) -> instant takedown
-  const missiles = launchWhistlingBirds(mandoCombat, playerPos, manager.getLivingEnemies(), 900);
-  check('Whistling Birds locked onto living NevarroEnemyState target', missiles.length >= 1);
+  // Now Hunter fires Micro-Missile Salvo at the nearby outpost_trooper (HP 60) -> instant takedown
+  const missiles = launchMicroMissileSalvo(hunterCombat, playerPos, manager.getLivingEnemies(), 900);
+  check('Micro-Missile Salvo locked onto living DustportEnemyState target', missiles.length >= 1);
 
   let liveMissiles = missiles;
   for (let i = 0; i < 60 && liveMissiles.length > 0; i++) {
-    const step = stepWhistlingBirdMissiles(liveMissiles, 1 / 60, colliders, manager.getLivingEnemies());
+    const step = stepMicroMissileProjectiles(liveMissiles, 1 / 60, colliders, manager.getLivingEnemies());
     liveMissiles = step.missiles;
   }
   // Tick manager once to transition defeated state
-  manager.update(1 / 60, playerPos, mandoCombat, 2.0);
-  check('Stormtrooper defeated by Whistling Bird (aiState === defeated)', !st.alive && st.aiState === 'defeated');
+  manager.update(1 / 60, playerPos, hunterCombat, 2.0);
+  check('Outpost Trooper defeated by Micro-Missile (aiState === defeated)', !st.alive && st.aiState === 'defeated');
 
   // Fire player blaster bolt at one of the remaining enemies
-  const bolt = fireBlaster(mandoCombat, { x: 52, y: -10, z: 1.2 }, { x: 1, y: 0, z: 0 }, 950);
+  const bolt = fireBlaster(hunterCombat, { x: 52, y: -10, z: 1.2 }, { x: 1, y: 0, z: 0 }, 950);
   check('Player blaster bolt spawned', bolt !== null);
   if (bolt) {
     let liveBolts = [bolt];
@@ -402,7 +402,7 @@ section('C4. NevarroEnemyManager + BlasterCombat Integration');
       liveBolts = stepBlasterBolts(liveBolts, 1 / 60, colliders, manager.getLivingEnemies()).bolts;
     }
     const boss = manager.getActiveBoss();
-    check('Imperial Officer took 35 blaster damage (240 -> 205 HP)', boss !== null && near(boss.health, 205));
+    check('Commander took 35 blaster damage (240 -> 205 HP)', boss !== null && near(boss.health, 205));
   }
 
   manager.clear();
@@ -416,8 +416,8 @@ section('C4. NevarroEnemyManager + BlasterCombat Integration');
 
 console.log(`\n${'='.repeat(58)}`);
 if (failures.length > 0) {
-  console.error(`💥 smoke-mandalorian-m2-phase2: ${failures.length} FAILURE(S):`);
+  console.error(`💥 smoke-frontier-m2-phase2: ${failures.length} FAILURE(S):`);
   for (const f of failures) console.error(`   - ${f}`);
   process.exit(1);
 }
-console.log(`🎉 smoke-mandalorian-m2-phase2: ALL ${passed} CHECKS GREEN`);
+console.log(`🎉 smoke-frontier-m2-phase2: ALL ${passed} CHECKS GREEN`);

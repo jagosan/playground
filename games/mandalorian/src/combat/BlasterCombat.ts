@@ -1,29 +1,29 @@
 /**
- * Mandalorian: Nevarro Frontier — Blaster Ballistics & Beskar Integrity (Spec 42 §3 Phase 1)
+ * Frontier Bounty: Dustport — Blaster Ballistics & Titanium Integrity (Spec 42 §3 Phase 1)
  *
- * Pure procedural combat subsystem for the Season 1 Nevarro Town Shootout:
+ * Pure procedural combat subsystem for the Season 1 Dustport Town Shootout:
  *
  *  - Player Blaster: fires glowing crimson-orange plasma bolts (`speed = 65 m/s`,
- *    `damage = 35`, fire cooldown `0.22s`) along Mando's forward vector.
- *    Swept-segment collision against `NevarroTown` building colliders stops bolts on
+ *    `damage = 35`, fire cooldown `0.22s`) along Hunter's forward vector.
+ *    Swept-segment collision against `DustportTown` building colliders stops bolts on
  *    walls/rooftops with an impact spark, and sphere-hitbox tests damage enemies.
- *  - Whistling Birds Salvo (`[Q]` / Gamepad `LB` / Touch `[✨ BIRDS]`):
+ *  - Micro-Missile Salvo Salvo (`[Q]` / Gamepad `LB` / Touch `[✨ BIRDS]`):
  *    `12.0s` cooldown; scans within a `32m` radius for up to `4` living enemies
  *    and launches curving silver-cyan homing micro-missiles (`speed = 28 m/s`,
  *    `damage = 85` each — instant takedown on standard troopers).
- *  - Mando Health & Beskar Armor: `maxHealth = 100`, `beskarShield = 50`
+ *  - Hunter Health & Titanium Armor: `maxHealth = 100`, `titaniumShield = 50`
  *    (absorbs initial hits with a bright metallic spark deflection before health drains;
  *    regenerates after `5.0s` out of fire). If health hits `0`, a brief `3.0s`
- *    respawn returns Mando to the Guild Hall / Plaza with a wave reset
+ *    respawn returns Hunter to the Syndicate Hall / Plaza with a wave reset
  *    (kid-friendly, no harsh game-over loss).
  *
  * Strict Invariants:
  * - Pure procedural code (100% NullEngine-safe, zero DOM/canvas/GLB dependencies)
  * - TypeScript strict compliance (verbatimModuleSyntax, import type, noUncheckedIndexedAccess)
- * - Coordinate mapping follows MandoPhysics: `(x, y)` horizontal plane, `z` vertical.
+ * - Coordinate mapping follows HunterPhysics: `(x, y)` horizontal plane, `z` vertical.
  */
 
-import type { MandoStructureCollider } from '../MandoPhysics.ts';
+import type { HunterStructureCollider } from '../HunterPhysics.ts';
 
 // ============================================================================
 // CONSTANTS (Spec 42 §3 Phase 1)
@@ -38,37 +38,37 @@ export const BLASTER_DAMAGE = 35.0;
 /** Minimum interval between blaster shots (seconds). */
 export const BLASTER_FIRE_COOLDOWN_S = 0.22;
 
-/** Whistling Birds salvo cooldown (seconds). */
-export const WHISTLING_BIRDS_COOLDOWN_S = 12.0;
+/** Micro-Missile Salvo salvo cooldown (seconds). */
+export const MICRO_MISSILE_SALVO_COOLDOWN_S = 12.0;
 
-/** Homing missile scan radius around Mando (meters). */
-export const WHISTLING_BIRD_SCAN_RADIUS_M = 32.0;
+/** Homing missile scan radius around Hunter (meters). */
+export const MICRO_MISSILE_SCAN_RADIUS_M = 32.0;
 
-/** Maximum simultaneous Whistling Birds lock-on targets. */
-export const WHISTLING_BIRDS_MAX_TARGETS = 4;
+/** Maximum simultaneous Micro-Missile Salvo lock-on targets. */
+export const MICRO_MISSILE_SALVO_MAX_TARGETS = 4;
 
-/** Whistling Bird micro-missile travel speed (m/s). */
-export const WHISTLING_BIRD_SPEED = 28.0;
+/** Micro-Missile micro-missile travel speed (m/s). */
+export const MICRO_MISSILE_SPEED = 28.0;
 
-/** Damage dealt by a single Whistling Bird impact. */
-export const WHISTLING_BIRD_DAMAGE = 85.0;
+/** Damage dealt by a single Micro-Missile impact. */
+export const MICRO_MISSILE_DAMAGE = 85.0;
 
-/** Mando maximum hit-points. */
-export const MANDO_MAX_HEALTH = 100.0;
+/** Hunter maximum hit-points. */
+export const HUNTER_MAX_HEALTH = 100.0;
 
-/** Beskar armor shield capacity (absorbs the first hits). */
-export const BESKAR_SHIELD_MAX = 50.0;
+/** Titanium armor shield capacity (absorbs the first hits). */
+export const TITANIUM_SHIELD_MAX = 50.0;
 
-/** Seconds out of fire before Beskar shield begins regenerating. */
-export const BESKAR_REGEN_COOLDOWN_S = 5.0;
+/** Seconds out of fire before Titanium shield begins regenerating. */
+export const TITANIUM_REGEN_COOLDOWN_S = 5.0;
 
-/** Beskar shield regeneration rate while out of fire (units/s). */
-export const BESKAR_REGEN_RATE = 20.0;
+/** Titanium shield regeneration rate while out of fire (units/s). */
+export const TITANIUM_REGEN_RATE = 20.0;
 
-/** Duration of the kid-friendly respawn (seconds) before Mando returns to town. */
+/** Duration of the kid-friendly respawn (seconds) before Hunter returns to town. */
 export const RESPAWN_DURATION_S = 3.0;
 
-/** Default respawn position — Central Plaza / Guild Hall doorstep. */
+/** Default respawn position — Central Plaza / Syndicate Hall doorstep. */
 export const DEFAULT_RESPAWN_POSITION = { x: 0, y: 16, z: 1.2 };
 
 // ============================================================================
@@ -76,10 +76,10 @@ export const DEFAULT_RESPAWN_POSITION = { x: 0, y: 16, z: 1.2 };
 // ============================================================================
 
 /**
- * A combat target (enemy) hitbox. `NevarroEnemies` (Spec 42 Phase 2) will
+ * A combat target (enemy) hitbox. `DustportEnemies` (Spec 42 Phase 2) will
  * implement this contract; BlasterCombat only needs position, radius and liveness.
  */
-export interface MandoTarget {
+export interface HunterTarget {
   /** Unique enemy id. */
   id: string;
   /** World X coordinate (meters). */
@@ -109,8 +109,8 @@ export interface BlasterBolt {
   damage: number;
 }
 
-/** A Whistling Bird homing micro-missile in flight. */
-export interface WhistlingBirdMissile {
+/** A Micro-Missile homing micro-missile in flight. */
+export interface MicroMissile {
   id: number;
   x: number;
   y: number;
@@ -134,29 +134,29 @@ export interface BoltImpact {
   targetId?: string | null;
 }
 
-/** Result of applying damage to Mando (Beskar absorption accounting). */
+/** Result of applying damage to Hunter (Titanium absorption accounting). */
 export interface DamageResult {
-  /** True if Beskar absorbed any portion (bright metallic spark deflection). */
+  /** True if Titanium absorbed any portion (bright metallic spark deflection). */
   deflected: boolean;
-  /** Amount absorbed by the Beskar shield. */
+  /** Amount absorbed by the Titanium shield. */
   absorbed: number;
   /** Amount that leaked through to health. */
   healthDamage: number;
 }
 
-/** Live Mando combat state (health, shield, cooldowns, respawn). */
-export interface MandoCombatState {
+/** Live Hunter combat state (health, shield, cooldowns, respawn). */
+export interface HunterCombatState {
   health: number;
-  beskarShield: number;
+  titaniumShield: number;
   /** Game time of the most recent hit (seconds) — used for shield regen. */
   lastHitTime: number;
   /** Remaining blaster fire cooldown (seconds). */
   blasterCooldownTimer: number;
-  /** Remaining Whistling Birds cooldown (seconds). */
+  /** Remaining Micro-Missile Salvo cooldown (seconds). */
   birdsCooldownTimer: number;
   isRespawning: boolean;
   respawnTimer: number;
-  /** Position Mando returns to after a respawn. */
+  /** Position Hunter returns to after a respawn. */
   respawnPosition: { x: number; y: number; z: number };
 }
 
@@ -288,7 +288,7 @@ export function intersectSegmentStructures(
   p1x: number,
   p1y: number,
   p1z: number,
-  colliders: readonly MandoStructureCollider[] | undefined,
+  colliders: readonly HunterStructureCollider[] | undefined,
 ): { t: number; structureId: string } | null {
   if (!colliders || colliders.length === 0) return null;
 
@@ -352,16 +352,16 @@ export function segmentPointDistance(
 }
 
 // ============================================================================
-// MANDO COMBAT STATE
+// HUNTER COMBAT STATE
 // ============================================================================
 
-/** Create a fresh `MandoCombatState` (full health, full Beskar shield). */
-export function createInitialMandoCombatState(
-  overrides: Partial<MandoCombatState> = {},
-): MandoCombatState {
+/** Create a fresh `HunterCombatState` (full health, full Titanium shield). */
+export function createInitialHunterCombatState(
+  overrides: Partial<HunterCombatState> = {},
+): HunterCombatState {
   return {
-    health: overrides.health ?? MANDO_MAX_HEALTH,
-    beskarShield: overrides.beskarShield ?? BESKAR_SHIELD_MAX,
+    health: overrides.health ?? HUNTER_MAX_HEALTH,
+    titaniumShield: overrides.titaniumShield ?? TITANIUM_SHIELD_MAX,
     lastHitTime: overrides.lastHitTime ?? 0,
     blasterCooldownTimer: overrides.blasterCooldownTimer ?? 0,
     birdsCooldownTimer: overrides.birdsCooldownTimer ?? 0,
@@ -373,16 +373,16 @@ export function createInitialMandoCombatState(
 }
 
 /**
- * Apply incoming damage to Mando, routing it through the Beskar shield first.
+ * Apply incoming damage to Hunter, routing it through the Titanium shield first.
  * Returns absorption accounting for spark/hitmarker feedback.
  */
-export function applyDamageToMando(
-  state: MandoCombatState,
+export function applyDamageToHunter(
+  state: HunterCombatState,
   damage: number,
   now: number,
 ): DamageResult {
-  const absorbed = Math.min(state.beskarShield, damage);
-  state.beskarShield -= absorbed;
+  const absorbed = Math.min(state.titaniumShield, damage);
+  state.titaniumShield -= absorbed;
   const healthDamage = damage - absorbed;
   if (healthDamage > 0) {
     state.health = Math.max(0, state.health - healthDamage);
@@ -396,27 +396,27 @@ export function applyDamageToMando(
 }
 
 /**
- * Tick Mando combat timers (blaster & birds cooldowns) and Beskar shield regen.
- * Shield regenerates after `BESKAR_REGEN_COOLDOWN_S` out of fire at
- * `BESKAR_REGEN_RATE` units/s.
+ * Tick Hunter combat timers (blaster & birds cooldowns) and Titanium shield regen.
+ * Shield regenerates after `TITANIUM_REGEN_COOLDOWN_S` out of fire at
+ * `TITANIUM_REGEN_RATE` units/s.
  */
-export function updateMandoCombat(
-  state: MandoCombatState,
+export function updateHunterCombat(
+  state: HunterCombatState,
   dt: number,
   now: number,
-): MandoCombatState {
+): HunterCombatState {
   if (!(dt > 0) || !Number.isFinite(dt)) return state;
 
   state.blasterCooldownTimer = Math.max(0, state.blasterCooldownTimer - dt);
   state.birdsCooldownTimer = Math.max(0, state.birdsCooldownTimer - dt);
 
   if (
-    now - state.lastHitTime >= BESKAR_REGEN_COOLDOWN_S &&
-    state.beskarShield < BESKAR_SHIELD_MAX
+    now - state.lastHitTime >= TITANIUM_REGEN_COOLDOWN_S &&
+    state.titaniumShield < TITANIUM_SHIELD_MAX
   ) {
-    state.beskarShield = Math.min(
-      BESKAR_SHIELD_MAX,
-      state.beskarShield + BESKAR_REGEN_RATE * dt,
+    state.titaniumShield = Math.min(
+      TITANIUM_SHIELD_MAX,
+      state.titaniumShield + TITANIUM_REGEN_RATE * dt,
     );
   }
 
@@ -425,11 +425,11 @@ export function updateMandoCombat(
 
 /**
  * Advance the kid-friendly respawn state machine. When health reaches `0` a
- * `RESPAWN_DURATION_S` timer starts; on expiry Mando is restored to full
+ * `RESPAWN_DURATION_S` timer starts; on expiry Hunter is restored to full
  * health/shield and the caller should reposition him at `respawnPosition`.
  */
-export function updateMandoRespawn(
-  state: MandoCombatState,
+export function updateHunterRespawn(
+  state: HunterCombatState,
   dt: number,
 ): { respawned: boolean } {
   if (!(dt > 0) || !Number.isFinite(dt)) return { respawned: false };
@@ -443,8 +443,8 @@ export function updateMandoRespawn(
 
   state.respawnTimer -= dt;
   if (state.respawnTimer <= 0) {
-    state.health = MANDO_MAX_HEALTH;
-    state.beskarShield = BESKAR_SHIELD_MAX;
+    state.health = HUNTER_MAX_HEALTH;
+    state.titaniumShield = TITANIUM_SHIELD_MAX;
     state.isRespawning = false;
     state.respawnTimer = 0;
     return { respawned: true };
@@ -461,7 +461,7 @@ export function updateMandoRespawn(
  * `BLASTER_FIRE_COOLDOWN_S`. Returns the spawned bolt (or null when on cooldown).
  */
 export function fireBlaster(
-  state: MandoCombatState,
+  state: HunterCombatState,
   from: { x: number; y: number; z: number },
   dir: { x: number; y: number; z: number },
   nextId: number,
@@ -497,8 +497,8 @@ export function fireBlaster(
 export function stepBlasterBolts(
   bolts: readonly BlasterBolt[],
   dt: number,
-  colliders: readonly MandoStructureCollider[] | undefined,
-  targets: readonly MandoTarget[],
+  colliders: readonly HunterStructureCollider[] | undefined,
+  targets: readonly HunterTarget[],
 ): { bolts: BlasterBolt[]; impacts: BoltImpact[] } {
   const survivors: BlasterBolt[] = [];
   const impacts: BoltImpact[] = [];
@@ -519,7 +519,7 @@ export function stepBlasterBolts(
     );
 
     let hitT = wallHit ? wallHit.t : 1;
-    let hitEnemy: MandoTarget | null = null;
+    let hitEnemy: HunterTarget | null = null;
 
     // 2. Swept-sphere vs enemy hitboxes (take the nearest target).
     for (let j = 0; j < targets.length; j++) {
@@ -587,24 +587,24 @@ export function stepBlasterBolts(
 }
 
 // ============================================================================
-// WHISTLING BIRDS SALVO
+// MICRO-MISSILE SALVO
 // ============================================================================
 
 /**
- * Launch a Whistling Birds salvo. Scans living targets within
- * `WHISTLING_BIRD_SCAN_RADIUS_M` and locks onto up to
- * `WHISTLING_BIRDS_MAX_TARGETS` (nearest first). Honors the 12.0s cooldown.
+ * Launch a Micro-Missile Salvo salvo. Scans living targets within
+ * `MICRO_MISSILE_SCAN_RADIUS_M` and locks onto up to
+ * `MICRO_MISSILE_SALVO_MAX_TARGETS` (nearest first). Honors the 12.0s cooldown.
  */
-export function launchWhistlingBirds(
-  state: MandoCombatState,
+export function launchMicroMissileSalvo(
+  state: HunterCombatState,
   from: { x: number; y: number; z: number },
-  targets: readonly MandoTarget[],
+  targets: readonly HunterTarget[],
   nextId: number,
-): WhistlingBirdMissile[] {
+): MicroMissile[] {
   if (state.birdsCooldownTimer > 0) return [];
 
   // Gather living, in-range targets sorted by distance.
-  const candidates: Array<{ tgt: MandoTarget; dist: number }> = [];
+  const candidates: Array<{ tgt: HunterTarget; dist: number }> = [];
   for (let i = 0; i < targets.length; i++) {
     const tgt = targets[i];
     if (!tgt || !tgt.alive) continue;
@@ -613,18 +613,18 @@ export function launchWhistlingBirds(
       tgt.y - from.y,
       tgt.z - from.z,
     );
-    if (dist <= WHISTLING_BIRD_SCAN_RADIUS_M) {
+    if (dist <= MICRO_MISSILE_SCAN_RADIUS_M) {
       candidates.push({ tgt, dist });
     }
   }
   candidates.sort((a, b) => a.dist - b.dist);
 
-  const locked = candidates.slice(0, WHISTLING_BIRDS_MAX_TARGETS);
+  const locked = candidates.slice(0, MICRO_MISSILE_SALVO_MAX_TARGETS);
   if (locked.length === 0) return [];
 
-  state.birdsCooldownTimer = WHISTLING_BIRDS_COOLDOWN_S;
+  state.birdsCooldownTimer = MICRO_MISSILE_SALVO_COOLDOWN_S;
 
-  const missiles: WhistlingBirdMissile[] = [];
+  const missiles: MicroMissile[] = [];
   for (let i = 0; i < locked.length; i++) {
     const entry = locked[i];
     if (!entry) continue;
@@ -636,14 +636,14 @@ export function launchWhistlingBirds(
     const len = Math.hypot(dx, dy, dz) || 1;
     const spread = (i % 2 === 0 ? -1 : 1) * (0.12 + i * 0.05);
     // Apply the lateral/vertical spread in velocity units, then re-normalize so
-    // the missile's speed magnitude is exactly WHISTLING_BIRD_SPEED (28 m/s).
-    const rawVx = (dx / len) * WHISTLING_BIRD_SPEED - spread;
-    const rawVy = (dy / len) * WHISTLING_BIRD_SPEED;
-    const rawVz = (dz / len) * WHISTLING_BIRD_SPEED + Math.abs(spread) * 0.5;
+    // the missile's speed magnitude is exactly MICRO_MISSILE_SPEED (28 m/s).
+    const rawVx = (dx / len) * MICRO_MISSILE_SPEED - spread;
+    const rawVy = (dy / len) * MICRO_MISSILE_SPEED;
+    const rawVz = (dz / len) * MICRO_MISSILE_SPEED + Math.abs(spread) * 0.5;
     const rawSpd = Math.hypot(rawVx, rawVy, rawVz) || 1;
-    const vx = (rawVx / rawSpd) * WHISTLING_BIRD_SPEED;
-    const vy = (rawVy / rawSpd) * WHISTLING_BIRD_SPEED;
-    const vz = (rawVz / rawSpd) * WHISTLING_BIRD_SPEED;
+    const vx = (rawVx / rawSpd) * MICRO_MISSILE_SPEED;
+    const vy = (rawVy / rawSpd) * MICRO_MISSILE_SPEED;
+    const vz = (rawVz / rawSpd) * MICRO_MISSILE_SPEED;
     missiles.push({
       id: nextId + i,
       x: from.x,
@@ -660,17 +660,17 @@ export function launchWhistlingBirds(
 }
 
 /**
- * Advance all Whistling Bird missiles one physics step with homing curvature.
+ * Advance all Micro-Missile missiles one physics step with homing curvature.
  * Each missile steers toward its locked target; impacts deal
- * `WHISTLING_BIRD_DAMAGE` (instant takedown on standard troopers).
+ * `MICRO_MISSILE_DAMAGE` (instant takedown on standard troopers).
  */
-export function stepWhistlingBirdMissiles(
-  missiles: readonly WhistlingBirdMissile[],
+export function stepMicroMissileProjectiles(
+  missiles: readonly MicroMissile[],
   dt: number,
-  colliders: readonly MandoStructureCollider[] | undefined,
-  targets: readonly MandoTarget[],
-): { missiles: WhistlingBirdMissile[]; impacts: BoltImpact[] } {
-  const survivors: WhistlingBirdMissile[] = [];
+  colliders: readonly HunterStructureCollider[] | undefined,
+  targets: readonly HunterTarget[],
+): { missiles: MicroMissile[]; impacts: BoltImpact[] } {
+  const survivors: MicroMissile[] = [];
   const impacts: BoltImpact[] = [];
 
   // Homing steering gain (radians of turn per second).
@@ -681,7 +681,7 @@ export function stepWhistlingBirdMissiles(
     if (!m) continue;
 
     // Resolve the locked target.
-    let lock: MandoTarget | null = null;
+    let lock: HunterTarget | null = null;
     for (let j = 0; j < targets.length; j++) {
       const tgt = targets[j];
       if (tgt && tgt.id === m.targetId && tgt.alive) {
@@ -699,16 +699,16 @@ export function stepWhistlingBirdMissiles(
       const dy = lock.y - m.y;
       const dz = lock.z - m.z;
       const len = Math.hypot(dx, dy, dz) || 1;
-      const desiredX = (dx / len) * WHISTLING_BIRD_SPEED;
-      const desiredY = (dy / len) * WHISTLING_BIRD_SPEED;
-      const desiredZ = (dz / len) * WHISTLING_BIRD_SPEED;
+      const desiredX = (dx / len) * MICRO_MISSILE_SPEED;
+      const desiredY = (dy / len) * MICRO_MISSILE_SPEED;
+      const desiredZ = (dz / len) * MICRO_MISSILE_SPEED;
       vx += (desiredX - vx) * steerRate * dt;
       vy += (desiredY - vy) * steerRate * dt;
       vz += (desiredZ - vz) * steerRate * dt;
       // Renormalize to constant speed.
       const spd = Math.hypot(vx, vy, vz);
       if (spd > 1e-6) {
-        const k = WHISTLING_BIRD_SPEED / spd;
+        const k = MICRO_MISSILE_SPEED / spd;
         vx *= k;
         vy *= k;
         vz *= k;
@@ -753,7 +753,7 @@ export function stepWhistlingBirdMissiles(
         );
         if (!wallHit || enemyT <= wallHit.t) {
           if (lock.health !== undefined) {
-            lock.health = Math.max(0, lock.health - WHISTLING_BIRD_DAMAGE);
+            lock.health = Math.max(0, lock.health - MICRO_MISSILE_DAMAGE);
             if (lock.health <= 0) lock.alive = false;
           }
           impacts.push({
@@ -798,14 +798,14 @@ export function verifyBlasterCombatConstants(): boolean {
     ['BLASTER_BOLT_SPEED', BLASTER_BOLT_SPEED, 65.0],
     ['BLASTER_DAMAGE', BLASTER_DAMAGE, 35.0],
     ['BLASTER_FIRE_COOLDOWN_S', BLASTER_FIRE_COOLDOWN_S, 0.22],
-    ['WHISTLING_BIRDS_COOLDOWN_S', WHISTLING_BIRDS_COOLDOWN_S, 12.0],
-    ['WHISTLING_BIRD_SCAN_RADIUS_M', WHISTLING_BIRD_SCAN_RADIUS_M, 32.0],
-    ['WHISTLING_BIRDS_MAX_TARGETS', WHISTLING_BIRDS_MAX_TARGETS, 4],
-    ['WHISTLING_BIRD_SPEED', WHISTLING_BIRD_SPEED, 28.0],
-    ['WHISTLING_BIRD_DAMAGE', WHISTLING_BIRD_DAMAGE, 85.0],
-    ['MANDO_MAX_HEALTH', MANDO_MAX_HEALTH, 100.0],
-    ['BESKAR_SHIELD_MAX', BESKAR_SHIELD_MAX, 50.0],
-    ['BESKAR_REGEN_COOLDOWN_S', BESKAR_REGEN_COOLDOWN_S, 5.0],
+    ['MICRO_MISSILE_SALVO_COOLDOWN_S', MICRO_MISSILE_SALVO_COOLDOWN_S, 12.0],
+    ['MICRO_MISSILE_SCAN_RADIUS_M', MICRO_MISSILE_SCAN_RADIUS_M, 32.0],
+    ['MICRO_MISSILE_SALVO_MAX_TARGETS', MICRO_MISSILE_SALVO_MAX_TARGETS, 4],
+    ['MICRO_MISSILE_SPEED', MICRO_MISSILE_SPEED, 28.0],
+    ['MICRO_MISSILE_DAMAGE', MICRO_MISSILE_DAMAGE, 85.0],
+    ['HUNTER_MAX_HEALTH', HUNTER_MAX_HEALTH, 100.0],
+    ['TITANIUM_SHIELD_MAX', TITANIUM_SHIELD_MAX, 50.0],
+    ['TITANIUM_REGEN_COOLDOWN_S', TITANIUM_REGEN_COOLDOWN_S, 5.0],
     ['RESPAWN_DURATION_S', RESPAWN_DURATION_S, 3.0],
   ];
   for (let i = 0; i < table.length; i++) {

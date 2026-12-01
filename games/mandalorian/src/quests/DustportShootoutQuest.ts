@@ -1,29 +1,29 @@
 /**
- * Mandalorian: Nevarro Frontier — Multi-Stage Shootout Quest (Spec 42 §3 Phase 3)
+ * Frontier Bounty: Dustport — Multi-Stage Shootout Quest (Spec 42 §3 Phase 3)
  *
- * Drives the Season 1 Nevarro Town Shootout as a five-stage quest state machine:
+ * Drives the Season 1 Dustport Town Shootout as a five-stage quest state machine:
  *
- *   1. `CONTRACT_AVAILABLE` — Waypoint at the Bounty Hunters' Guild Hall
- *      `(-26, 16)`. Pressing `[E]` / Touch `[E]` (or walking into the Guild
+ *   1. `CONTRACT_AVAILABLE` — Waypoint at the Bounty Syndicate Hall
+ *      `(-26, 16)`. Pressing `[E]` / Touch `[E]` (or walking into the Syndicate
  *      Hall trigger) accepts the contract and starts the shootout.
- *   2. `WAVE_1_PLAZA` — Defeat `5` Stormtroopers in the Central Plaza &
+ *   2. `WAVE_1_PLAZA` — Defeat `5` Outpost Troopers in the Central Plaza &
  *      Market Bazaar.
- *   3. `WAVE_2_CANTINA` — Defeat `4` Stormtroopers + `2` Jet-Troopers
- *      converging around The Cantina `(24, 18)`.
- *   4. `WAVE_3_LANDING_PAD` — Defeat the Imperial Officer + `2` Heavy Troopers
+ *   3. `WAVE_2_SALOON` — Defeat `4` Outpost Troopers + `2` Jet-Troopers
+ *      converging around Frontier Saloon `(24, 18)`.
+ *   4. `WAVE_3_LANDING_PAD` — Defeat the Commander + `2` Heavy Troopers
  *      at the Landing Pad `(58, -10)`.
- *   5. `RETURN_TO_FORGE` — Return to The Armorer's Forge `(-22, -24)` to smelt
- *      the Beskar reward (`+1,500 Credits`, `beskarRank++`, unlocks replayable
+ *   5. `RETURN_TO_FORGE` — Return to The Alloy Foundry `(-22, -24)` to smelt
+ *      the Titanium reward (`+1,500 Credits`, `titaniumRank++`, unlocks replayable
  *      Bounty Hunt).
  *
- * Drops: Defeated enemies have a 40% chance to drop a glowing green **Bacta Stim**
+ * Drops: Defeated enemies have a 40% chance to drop a glowing green **Med-Gel Stim**
  * (`+25 HP`) or cyan **Jetpack Fuel Cell** (`+40 Fuel`) pickup.
  *
  * Strict Invariants:
  * - Pure procedural code (100% NullEngine-safe, zero DOM/canvas/GLB dependencies).
  * - TypeScript strict compliance (verbatimModuleSyntax, import type,
  *   noUncheckedIndexedAccess).
- * - Coordinate mapping follows MandoPhysics: `(x, y)` horizontal plane, `z` vertical.
+ * - Coordinate mapping follows HunterPhysics: `(x, y)` horizontal plane, `z` vertical.
  */
 
 import type { Scene } from '@babylonjs/core/scene.js';
@@ -35,60 +35,60 @@ import { MeshBuilder } from '@babylonjs/core/Meshes/meshBuilder.js';
 
 import {
   JETPACK_FUEL_MAX,
-} from '../MandoPhysics.ts';
+} from '../HunterPhysics.ts';
 import {
-  MANDO_MAX_HEALTH,
-  type MandoCombatState,
+  HUNTER_MAX_HEALTH,
+  type HunterCombatState,
 } from '../combat/BlasterCombat.ts';
 import type {
   EnemyArchetype,
-  NevarroEnemyState,
+  DustportEnemyState,
   SpawnEnemyOptions,
-} from '../combat/NevarroEnemies.ts';
+} from '../combat/DustportEnemies.ts';
 
 // ============================================================================
 // CONSTANTS (Spec 42 §3 Phase 3)
 // ============================================================================
 
-/** Guild Hall waypoint — contract acceptance trigger `(-26, 16)`. */
-export const GUILD_HALL_WAYPOINT = { x: -26, y: 16 } as const;
+/** Syndicate Hall waypoint — contract acceptance trigger `(-26, 16)`. */
+export const SYNDICATE_HALL_WAYPOINT = { x: -26, y: 16 } as const;
 /** Central Plaza & Market Bazaar waypoint `(0, 0)`. */
 export const PLAZA_WAYPOINT = { x: 0, y: 0 } as const;
-/** Cantina siege waypoint `(24, 18)`. */
-export const CANTINA_WAYPOINT = { x: 24, y: 18 } as const;
+/** Saloon siege waypoint `(24, 18)`. */
+export const SALOON_WAYPOINT = { x: 24, y: 18 } as const;
 /** Landing Pad showdown waypoint `(58, -10)`. */
 export const LANDING_PAD_WAYPOINT = { x: 58, y: -10 } as const;
-/** The Armorer's Forge reward waypoint `(-22, -24)`. */
+/** The Alloy Foundry reward waypoint `(-22, -24)`. */
 export const FORGE_WAYPOINT = { x: -22, y: -24 } as const;
 
-/** Guild Hall interaction / walk-in trigger radius (meters). */
-export const GUILD_HALL_TRIGGER_RADIUS_M = 9.5;
-/** Armorer's Forge interaction / walk-in trigger radius (meters). */
+/** Syndicate Hall interaction / walk-in trigger radius (meters). */
+export const SYNDICATE_HALL_TRIGGER_RADIUS_M = 9.5;
+/** Alloy Foundry interaction / walk-in trigger radius (meters). */
 export const FORGE_TRIGGER_RADIUS_M = 6.5;
 
-/** Number of Stormtroopers in Wave 1 (Central Plaza & Market Bazaar). */
-export const WAVE_1_STORMTROOPER_COUNT = 5;
-/** Number of Stormtroopers in Wave 2 (The Cantina siege). */
-export const WAVE_2_STORMTROOPER_COUNT = 4;
-/** Number of Jet-Troopers in Wave 2 (converging on The Cantina). */
+/** Number of Outpost Troopers in Wave 1 (Central Plaza & Market Bazaar). */
+export const WAVE_1_OUTPOST_TROOPER_COUNT = 5;
+/** Number of Outpost Troopers in Wave 2 (Frontier Saloon siege). */
+export const WAVE_2_OUTPOST_TROOPER_COUNT = 4;
+/** Number of Jet-Troopers in Wave 2 (converging on Frontier Saloon). */
 export const WAVE_2_JET_TROOPER_COUNT = 2;
-/** Number of Imperial Officers in Wave 3 (Landing Pad). */
+/** Number of Commanders in Wave 3 (Landing Pad). */
 export const WAVE_3_OFFICER_COUNT = 1;
 /** Number of Heavy Troopers guarding the Landing Pad (Wave 3). */
 export const WAVE_3_HEAVY_TROOPER_COUNT = 2;
 
-/** Credits awarded for smelting the Beskar ingot at The Armorer's Forge (`+1,500 Credits`). */
+/** Credits awarded for smelting the Titanium ingot at The Alloy Foundry (`+1,500 Credits`). */
 export const FORGE_REWARD_CREDITS = 1500;
-/** Beskar rank increment per completed shootout (`beskarRank++`). */
-export const BESKAR_RANK_INCREMENT = 1;
+/** Titanium rank increment per completed shootout (`titaniumRank++`). */
+export const TITANIUM_RANK_INCREMENT = 1;
 
 /** Chance a defeated enemy drops a pickup (40%). */
 export const PICKUP_DROP_CHANCE = 0.4;
-/** Health restored by a glowing green Bacta Stim (`+25 HP`). */
-export const BACTA_STIM_HEAL = 25;
+/** Health restored by a glowing green Med-Gel Stim (`+25 HP`). */
+export const MED_GEL_STIM_HEAL = 25;
 /** Jetpack fuel restored by a cyan Jetpack Fuel Cell (`+40 Fuel`). */
 export const JETPACK_FUEL_CELL_AMOUNT = 40;
-/** Horizontal/3D radius within which Mando auto-collects a pickup (meters). */
+/** Horizontal/3D radius within which Hunter auto-collects a pickup (meters). */
 export const PICKUP_COLLECT_RADIUS_M = 1.6;
 
 // ============================================================================
@@ -99,15 +99,15 @@ export const PICKUP_COLLECT_RADIUS_M = 1.6;
 export type ShootoutStage =
   | 'CONTRACT_AVAILABLE'
   | 'WAVE_1_PLAZA'
-  | 'WAVE_2_CANTINA'
+  | 'WAVE_2_SALOON'
   | 'WAVE_3_LANDING_PAD'
   | 'RETURN_TO_FORGE'
   | 'COMPLETED';
 
 /** Pickup kinds dropped by defeated enemies (Spec 42 §3 Phase 3). */
-export type PickupKind = 'bacta_stim' | 'jetpack_fuel_cell';
+export type PickupKind = 'med_gel_stim' | 'jetpack_fuel_cell';
 
-/** A glowing pickup resting in the world until Mando walks near it. */
+/** A glowing pickup resting in the world until Hunter walks near it. */
 export interface ShootoutPickup {
   id: number;
   kind: PickupKind;
@@ -124,14 +124,14 @@ export interface ShootoutSpawnEntry {
   x: number;
   y: number;
   z?: number;
-  isDeathTrooperEscort?: boolean;
+  isEnforcerEscort?: boolean;
 }
 
 /** Events emitted by quest transitions for HUD / audio feedback. */
 export type QuestEvent =
   | {
       kind: 'wave_start';
-      stage: 'WAVE_1_PLAZA' | 'WAVE_2_CANTINA' | 'WAVE_3_LANDING_PAD';
+      stage: 'WAVE_1_PLAZA' | 'WAVE_2_SALOON' | 'WAVE_3_LANDING_PAD';
       count: number;
     }
   | { kind: 'enemy_defeated'; id: string; x: number; y: number; z: number }
@@ -142,14 +142,14 @@ export type QuestEvent =
       kind: 'reward';
       credits: number;
       totalCredits: number;
-      beskarRank: number;
+      titaniumRank: number;
       bountyHuntUnlocked: boolean;
     };
 
-/** Minimal enemy roster interface the quest drives (satisfied by `NevarroEnemyManager`). */
+/** Minimal enemy roster interface the quest drives (satisfied by `DustportEnemyManager`). */
 export interface ShootoutSpawner {
-  spawnEnemy(options: SpawnEnemyOptions): NevarroEnemyState;
-  getEnemies(): readonly NevarroEnemyState[];
+  spawnEnemy(options: SpawnEnemyOptions): DustportEnemyState;
+  getEnemies(): readonly DustportEnemyState[];
   clear?(): void;
 }
 
@@ -173,8 +173,8 @@ export interface ShootoutQuestState {
   bestRunSeconds: number | null;
   /** Credits earned across runs (`+1,500` per Forge completion). */
   credits: number;
-  /** Beskar ingot rank (`beskarRank++` on each Forge reward claim). */
-  beskarRank: number;
+  /** Titanium ingot rank (`titaniumRank++` on each Forge reward claim). */
+  titaniumRank: number;
   /** True once the replayable Bounty Hunt is unlocked. */
   bountyHuntUnlocked: boolean;
   /** Number of completed shootout runs. */
@@ -191,7 +191,7 @@ export interface ShootoutQuestState {
 /** Options when creating a quest state. */
 export interface ShootoutQuestOptions {
   credits?: number;
-  beskarRank?: number;
+  titaniumRank?: number;
   bountyHuntUnlocked?: boolean;
   rng?: () => number;
 }
@@ -200,30 +200,30 @@ export interface ShootoutQuestOptions {
 // WAVE COMPOSITIONS (Spec 42 §3 Phase 3)
 // ============================================================================
 
-/** Wave 1 (`WAVE_1_PLAZA`): 5 Stormtroopers in Central Plaza & Market Bazaar. */
+/** Wave 1 (`WAVE_1_PLAZA`): 5 Outpost Troopers in Central Plaza & Market Bazaar. */
 export const WAVE_1_SPAWNS: readonly ShootoutSpawnEntry[] = [
-  { archetype: 'stormtrooper', x: -4, y: 6 },
-  { archetype: 'stormtrooper', x: 5, y: -7 },
-  { archetype: 'stormtrooper', x: 8, y: 21 }, // near Market Stall 2
-  { archetype: 'stormtrooper', x: 14, y: -18 }, // near Market Stall 1
-  { archetype: 'stormtrooper', x: -6, y: -23 }, // near Market Stall 3
+  { archetype: 'outpost_trooper', x: -4, y: 6 },
+  { archetype: 'outpost_trooper', x: 5, y: -7 },
+  { archetype: 'outpost_trooper', x: 8, y: 21 }, // near Market Stall 2
+  { archetype: 'outpost_trooper', x: 14, y: -18 }, // near Market Stall 1
+  { archetype: 'outpost_trooper', x: -6, y: -23 }, // near Market Stall 3
 ];
 
-/** Wave 2 (`WAVE_2_CANTINA`): 4 Stormtroopers + 2 Jet-Troopers converging around The Cantina `(24, 18)`. */
+/** Wave 2 (`WAVE_2_SALOON`): 4 Outpost Troopers + 2 Jet-Troopers converging around Frontier Saloon `(24, 18)`. */
 export const WAVE_2_SPAWNS: readonly ShootoutSpawnEntry[] = [
-  { archetype: 'stormtrooper', x: 12, y: 12 },
-  { archetype: 'stormtrooper', x: 36, y: 14 },
-  { archetype: 'stormtrooper', x: 19, y: 30 },
-  { archetype: 'stormtrooper', x: 34, y: 27 },
+  { archetype: 'outpost_trooper', x: 12, y: 12 },
+  { archetype: 'outpost_trooper', x: 36, y: 14 },
+  { archetype: 'outpost_trooper', x: 19, y: 30 },
+  { archetype: 'outpost_trooper', x: 34, y: 27 },
   { archetype: 'jet_trooper', x: 11, y: 19 },
   { archetype: 'jet_trooper', x: 37, y: 17 },
 ];
 
-/** Wave 3 (`WAVE_3_LANDING_PAD`): Imperial Officer + 2 Heavy Troopers at the Landing Pad `(58, -10)`. */
+/** Wave 3 (`WAVE_3_LANDING_PAD`): Commander + 2 Heavy Troopers at the Landing Pad `(58, -10)`. */
 export const WAVE_3_SPAWNS: readonly ShootoutSpawnEntry[] = [
-  { archetype: 'imperial_officer', x: 58, y: -10, z: 1.2 },
-  { archetype: 'heavy_trooper', x: 52, y: -14, z: 1.2, isDeathTrooperEscort: true },
-  { archetype: 'heavy_trooper', x: 64, y: -7, z: 1.2, isDeathTrooperEscort: true },
+  { archetype: 'commander', x: 58, y: -10, z: 1.2 },
+  { archetype: 'heavy_trooper', x: 52, y: -14, z: 1.2, isEnforcerEscort: true },
+  { archetype: 'heavy_trooper', x: 64, y: -7, z: 1.2, isEnforcerEscort: true },
 ];
 
 // ============================================================================
@@ -238,15 +238,15 @@ export function createShootoutQuestState(
     stage: 'CONTRACT_AVAILABLE',
     contractAccepted: false,
     activeWaveEnemyIds: [],
-    wave1Total: WAVE_1_STORMTROOPER_COUNT,
-    wave2Total: WAVE_2_STORMTROOPER_COUNT + WAVE_2_JET_TROOPER_COUNT,
+    wave1Total: WAVE_1_OUTPOST_TROOPER_COUNT,
+    wave2Total: WAVE_2_OUTPOST_TROOPER_COUNT + WAVE_2_JET_TROOPER_COUNT,
     wave3Total: WAVE_3_OFFICER_COUNT + WAVE_3_HEAVY_TROOPER_COUNT,
     currentWaveRemaining: 0,
     enemiesDefeatedCount: 0,
     elapsedRunSeconds: 0,
     bestRunSeconds: null,
     credits: options.credits ?? 0,
-    beskarRank: options.beskarRank ?? 0,
+    titaniumRank: options.titaniumRank ?? 0,
     bountyHuntUnlocked: options.bountyHuntUnlocked ?? false,
     completedRuns: 0,
     pickups: [],
@@ -256,15 +256,15 @@ export function createShootoutQuestState(
   };
 }
 
-/** True when `pos` is within the Guild Hall contract trigger zone `(-26, 16)`. */
-export function isNearGuildHallTrigger(
+/** True when `pos` is within the Syndicate Hall contract trigger zone `(-26, 16)`. */
+export function isNearSyndicateHallTrigger(
   pos: { x: number; y: number },
-  radius: number = GUILD_HALL_TRIGGER_RADIUS_M,
+  radius: number = SYNDICATE_HALL_TRIGGER_RADIUS_M,
 ): boolean {
-  return Math.hypot(pos.x - GUILD_HALL_WAYPOINT.x, pos.y - GUILD_HALL_WAYPOINT.y) <= radius;
+  return Math.hypot(pos.x - SYNDICATE_HALL_WAYPOINT.x, pos.y - SYNDICATE_HALL_WAYPOINT.y) <= radius;
 }
 
-/** True when `pos` is within The Armorer's Forge reward trigger zone `(-22, -24)`. */
+/** True when `pos` is within The Alloy Foundry reward trigger zone `(-22, -24)`. */
 export function isNearForgeTrigger(
   pos: { x: number; y: number },
   radius: number = FORGE_TRIGGER_RADIUS_M,
@@ -280,8 +280,8 @@ function spawnWaveEntries(
   quest: ShootoutQuestState,
   spawner: ShootoutSpawner,
   entries: readonly ShootoutSpawnEntry[],
-): NevarroEnemyState[] {
-  const spawned: NevarroEnemyState[] = [];
+): DustportEnemyState[] {
+  const spawned: DustportEnemyState[] = [];
   for (let i = 0; i < entries.length; i++) {
     const entry = entries[i];
     if (!entry) continue;
@@ -291,7 +291,7 @@ function spawnWaveEntries(
       x: entry.x,
       y: entry.y,
       z: entry.z,
-      isDeathTrooperEscort: entry.isDeathTrooperEscort,
+      isEnforcerEscort: entry.isEnforcerEscort,
     });
     spawned.push(state);
   }
@@ -303,8 +303,8 @@ function spawnWaveEntries(
 // ============================================================================
 
 /**
- * Accept the Guild contract (press `[E]` / Touch `[E]`, or walk into the
- * Guild Hall trigger). Spawns Wave 1 in the Central Plaza & Market Bazaar and
+ * Accept the Syndicate contract (press `[E]` / Touch `[E]`, or walk into the
+ * Syndicate Hall trigger). Spawns Wave 1 in the Central Plaza & Market Bazaar and
  * transitions `CONTRACT_AVAILABLE -> WAVE_1_PLAZA` (or restarts if `COMPLETED`
  * with `bountyHuntUnlocked`).
  */
@@ -336,8 +336,8 @@ export function acceptShootoutContract(
 }
 
 /**
- * Reset the currently active wave after a kid-friendly Mando respawn
- * (Spec 42 §3 Phase 1: respawn back at Guild Hall / Plaza with wave reset).
+ * Reset the currently active wave after a kid-friendly Hunter respawn
+ * (Spec 42 §3 Phase 1: respawn back at Syndicate Hall / Plaza with wave reset).
  */
 export function resetActiveShootoutWave(
   quest: ShootoutQuestState,
@@ -345,7 +345,7 @@ export function resetActiveShootoutWave(
 ): QuestEvent[] {
   if (
     quest.stage !== 'WAVE_1_PLAZA' &&
-    quest.stage !== 'WAVE_2_CANTINA' &&
+    quest.stage !== 'WAVE_2_SALOON' &&
     quest.stage !== 'WAVE_3_LANDING_PAD'
   ) {
     return [];
@@ -365,11 +365,11 @@ export function resetActiveShootoutWave(
   const entries =
     quest.stage === 'WAVE_1_PLAZA'
       ? WAVE_1_SPAWNS
-      : quest.stage === 'WAVE_2_CANTINA'
+      : quest.stage === 'WAVE_2_SALOON'
         ? WAVE_2_SPAWNS
         : WAVE_3_SPAWNS;
 
-  const spawned: NevarroEnemyState[] = [];
+  const spawned: DustportEnemyState[] = [];
   const resetTag = Date.now() % 100000;
   for (let i = 0; i < entries.length; i++) {
     const entry = entries[i];
@@ -380,7 +380,7 @@ export function resetActiveShootoutWave(
       x: entry.x,
       y: entry.y,
       z: entry.z,
-      isDeathTrooperEscort: entry.isDeathTrooperEscort,
+      isEnforcerEscort: entry.isEnforcerEscort,
     });
     spawned.push(state);
   }
@@ -402,14 +402,14 @@ export function resetActiveShootoutWave(
 /**
  * Roll a pickup drop for a defeated enemy:
  * 40% chance (`PICKUP_DROP_CHANCE = 0.4`) to drop a glowing green
- * **Bacta Stim** (`+25 HP`) or cyan **Jetpack Fuel Cell** (`+40 Fuel`).
+ * **Med-Gel Stim** (`+25 HP`) or cyan **Jetpack Fuel Cell** (`+40 Fuel`).
  */
 export function maybeDropPickup(
   quest: ShootoutQuestState,
   at: { x: number; y: number; z: number },
 ): ShootoutPickup | null {
   if (quest.rng() >= PICKUP_DROP_CHANCE) return null;
-  const kind: PickupKind = quest.rng() < 0.5 ? 'bacta_stim' : 'jetpack_fuel_cell';
+  const kind: PickupKind = quest.rng() < 0.5 ? 'med_gel_stim' : 'jetpack_fuel_cell';
   const pickup: ShootoutPickup = {
     id: quest.nextPickupId++,
     kind,
@@ -426,7 +426,7 @@ export function maybeDropPickup(
  * Advance the active wave: detects newly-defeated enemies (emitting `enemy_defeated`
  * events and rolling 40% pickups), and transitions to the next stage once every
  * enemy in the current wave is defeated:
- *   `WAVE_1_PLAZA` -> `WAVE_2_CANTINA` -> `WAVE_3_LANDING_PAD` -> `RETURN_TO_FORGE`.
+ *   `WAVE_1_PLAZA` -> `WAVE_2_SALOON` -> `WAVE_3_LANDING_PAD` -> `RETURN_TO_FORGE`.
  */
 export function stepShootoutQuest(
   quest: ShootoutQuestState,
@@ -442,7 +442,7 @@ export function stepShootoutQuest(
     dt > 0 &&
     Number.isFinite(dt) &&
     (quest.stage === 'WAVE_1_PLAZA' ||
-      quest.stage === 'WAVE_2_CANTINA' ||
+      quest.stage === 'WAVE_2_SALOON' ||
       quest.stage === 'WAVE_3_LANDING_PAD')
   ) {
     quest.elapsedRunSeconds += dt;
@@ -496,7 +496,7 @@ export function stepShootoutQuest(
   quest.activeWaveEnemyIds = [];
 
   if (quest.stage === 'WAVE_1_PLAZA') {
-    quest.stage = 'WAVE_2_CANTINA';
+    quest.stage = 'WAVE_2_SALOON';
     const spawned = spawnWaveEntries(quest, spawner, WAVE_2_SPAWNS);
     quest.activeWaveEnemyIds = spawned.map((s) => s.id);
     quest.wave2Total = spawned.length;
@@ -504,8 +504,8 @@ export function stepShootoutQuest(
     for (const id of quest.activeWaveEnemyIds) {
       quest.prevAlive.set(id, true);
     }
-    events.push({ kind: 'wave_start', stage: 'WAVE_2_CANTINA', count: spawned.length });
-  } else if (quest.stage === 'WAVE_2_CANTINA') {
+    events.push({ kind: 'wave_start', stage: 'WAVE_2_SALOON', count: spawned.length });
+  } else if (quest.stage === 'WAVE_2_SALOON') {
     quest.stage = 'WAVE_3_LANDING_PAD';
     const spawned = spawnWaveEntries(quest, spawner, WAVE_3_SPAWNS);
     quest.activeWaveEnemyIds = spawned.map((s) => s.id);
@@ -536,15 +536,15 @@ export interface PickupCollectionResult {
 }
 
 /**
- * Collect any uncollected pickups within `PICKUP_COLLECT_RADIUS_M` of Mando.
- * - Glowing green **Bacta Stim** restores `+25 HP` (clamped to `MANDO_MAX_HEALTH = 100`).
+ * Collect any uncollected pickups within `PICKUP_COLLECT_RADIUS_M` of Hunter.
+ * - Glowing green **Med-Gel Stim** restores `+25 HP` (clamped to `HUNTER_MAX_HEALTH = 100`).
  * - Cyan **Jetpack Fuel Cell** restores `+40 Fuel` (clamped to `JETPACK_FUEL_MAX = 100`).
  */
 export function collectNearbyPickups(
   quest: ShootoutQuestState,
   playerPos: { x: number; y: number; z: number },
-  mandoCombat?: MandoCombatState,
-  mandoPhysics?: { jetpackFuel: number },
+  hunterCombat?: HunterCombatState,
+  hunterPhysics?: { jetpackFuel: number },
 ): PickupCollectionResult[] {
   const collected: PickupCollectionResult[] = [];
   for (let i = 0; i < quest.pickups.length; i++) {
@@ -562,22 +562,22 @@ export function collectNearbyPickups(
 
     pickup.collected = true;
     let restoredAmount = 0;
-    if (pickup.kind === 'bacta_stim') {
-      restoredAmount = BACTA_STIM_HEAL;
-      if (mandoCombat) {
-        const before = mandoCombat.health;
-        mandoCombat.health = Math.min(MANDO_MAX_HEALTH, mandoCombat.health + BACTA_STIM_HEAL);
-        restoredAmount = mandoCombat.health - before;
+    if (pickup.kind === 'med_gel_stim') {
+      restoredAmount = MED_GEL_STIM_HEAL;
+      if (hunterCombat) {
+        const before = hunterCombat.health;
+        hunterCombat.health = Math.min(HUNTER_MAX_HEALTH, hunterCombat.health + MED_GEL_STIM_HEAL);
+        restoredAmount = hunterCombat.health - before;
       }
     } else {
       restoredAmount = JETPACK_FUEL_CELL_AMOUNT;
-      if (mandoPhysics) {
-        const before = mandoPhysics.jetpackFuel;
-        mandoPhysics.jetpackFuel = Math.min(
+      if (hunterPhysics) {
+        const before = hunterPhysics.jetpackFuel;
+        hunterPhysics.jetpackFuel = Math.min(
           JETPACK_FUEL_MAX,
-          mandoPhysics.jetpackFuel + JETPACK_FUEL_CELL_AMOUNT,
+          hunterPhysics.jetpackFuel + JETPACK_FUEL_CELL_AMOUNT,
         );
-        restoredAmount = mandoPhysics.jetpackFuel - before;
+        restoredAmount = hunterPhysics.jetpackFuel - before;
       }
     }
     collected.push({
@@ -594,14 +594,14 @@ export function collectNearbyPickups(
 // ============================================================================
 
 /**
- * Claim the Beskar reward at The Armorer's Forge `(-22, -24)`:
- * `+1,500 Credits`, `beskarRank++`, and unlocks the replayable Bounty Hunt.
+ * Claim the Titanium reward at The Alloy Foundry `(-22, -24)`:
+ * `+1,500 Credits`, `titaniumRank++`, and unlocks the replayable Bounty Hunt.
  */
 export function claimForgeReward(quest: ShootoutQuestState): QuestEvent[] {
   if (quest.stage !== 'RETURN_TO_FORGE') return [];
 
   quest.credits += FORGE_REWARD_CREDITS;
-  quest.beskarRank += BESKAR_RANK_INCREMENT;
+  quest.titaniumRank += TITANIUM_RANK_INCREMENT;
   quest.bountyHuntUnlocked = true;
   quest.completedRuns += 1;
   if (
@@ -620,7 +620,7 @@ export function claimForgeReward(quest: ShootoutQuestState): QuestEvent[] {
       kind: 'reward',
       credits: FORGE_REWARD_CREDITS,
       totalCredits: quest.credits,
-      beskarRank: quest.beskarRank,
+      titaniumRank: quest.titaniumRank,
       bountyHuntUnlocked: quest.bountyHuntUnlocked,
     },
   ];
@@ -628,8 +628,8 @@ export function claimForgeReward(quest: ShootoutQuestState): QuestEvent[] {
 
 /**
  * Reset a completed quest back to `CONTRACT_AVAILABLE` (preserving credits,
- * `beskarRank`, and `bountyHuntUnlocked`) so the player can replay the
- * Bounty Hunt whenever they return to the Guild Hall.
+ * `titaniumRank`, and `bountyHuntUnlocked`) so the player can replay the
+ * Bounty Hunt whenever they return to the Syndicate Hall.
  */
 export function prepareReplayableBountyHunt(quest: ShootoutQuestState): void {
   if (!quest.bountyHuntUnlocked) return;
@@ -658,31 +658,31 @@ export function getShootoutObjective(
     case 'CONTRACT_AVAILABLE':
       return {
         stage: quest.stage,
-        title: "Bounty Hunters' Guild — Press [E] or enter Guild Hall (-26, 16) to start Shootout",
-        waypoint: { ...GUILD_HALL_WAYPOINT },
+        title: "Bounty Syndicate — Press [E] or enter Syndicate Hall (-26, 16) to start Shootout",
+        waypoint: { ...SYNDICATE_HALL_WAYPOINT },
         remainingEnemies: 0,
         totalEnemies: 0,
       };
     case 'WAVE_1_PLAZA':
       return {
         stage: quest.stage,
-        title: `Wave 1: Defeat Stormtroopers in Central Plaza & Market Bazaar (${quest.currentWaveRemaining}/${quest.wave1Total})`,
+        title: `Wave 1: Defeat Outpost Troopers in Central Plaza & Market Bazaar (${quest.currentWaveRemaining}/${quest.wave1Total})`,
         waypoint: { ...PLAZA_WAYPOINT },
         remainingEnemies: quest.currentWaveRemaining,
         totalEnemies: quest.wave1Total,
       };
-    case 'WAVE_2_CANTINA':
+    case 'WAVE_2_SALOON':
       return {
         stage: quest.stage,
-        title: `Wave 2: Defeat Cantina Siege Troopers & Jet-Troopers (${quest.currentWaveRemaining}/${quest.wave2Total})`,
-        waypoint: { ...CANTINA_WAYPOINT },
+        title: `Wave 2: Defeat Saloon Siege Troopers & Jet-Troopers (${quest.currentWaveRemaining}/${quest.wave2Total})`,
+        waypoint: { ...SALOON_WAYPOINT },
         remainingEnemies: quest.currentWaveRemaining,
         totalEnemies: quest.wave2Total,
       };
     case 'WAVE_3_LANDING_PAD':
       return {
         stage: quest.stage,
-        title: `Wave 3: Defeat Imperial Officer & Heavy Troopers at Landing Pad (${quest.currentWaveRemaining}/${quest.wave3Total})`,
+        title: `Wave 3: Defeat Commander & Heavy Troopers at Landing Pad (${quest.currentWaveRemaining}/${quest.wave3Total})`,
         waypoint: { ...LANDING_PAD_WAYPOINT },
         remainingEnemies: quest.currentWaveRemaining,
         totalEnemies: quest.wave3Total,
@@ -690,7 +690,7 @@ export function getShootoutObjective(
     case 'RETURN_TO_FORGE':
       return {
         stage: quest.stage,
-        title: "Return to The Armorer's Forge (-22, -24) to smelt Beskar reward",
+        title: "Return to The Alloy Foundry (-22, -24) to smelt Titanium reward",
         waypoint: { ...FORGE_WAYPOINT },
         remainingEnemies: 0,
         totalEnemies: 0,
@@ -698,8 +698,8 @@ export function getShootoutObjective(
     case 'COMPLETED':
       return {
         stage: quest.stage,
-        title: "Beskar Smelted! Return to Guild Hall (-26, 16) for replayable Bounty Hunt",
-        waypoint: { ...GUILD_HALL_WAYPOINT },
+        title: "Titanium Smelted! Return to Syndicate Hall (-26, 16) for replayable Bounty Hunt",
+        waypoint: { ...SYNDICATE_HALL_WAYPOINT },
         remainingEnemies: 0,
         totalEnemies: 0,
       };
@@ -711,7 +711,7 @@ export function getShootoutObjective(
 // ============================================================================
 
 /**
- * Procedural glowing pickup mesh for a **Bacta Stim** (glowing emerald green
+ * Procedural glowing pickup mesh for a **Med-Gel Stim** (glowing emerald green
  * capsule/cylinder) or **Jetpack Fuel Cell** (glowing cyan energy canister).
  * 100% NullEngine-safe.
  */
@@ -731,8 +731,8 @@ export class ShootoutPickupMesh {
     this.root.position.set(pickup.x, pickup.z, pickup.y);
 
     const mat = new StandardMaterial(`PickupMat_${pickup.id}`, scene);
-    if (pickup.kind === 'bacta_stim') {
-      // Glowing green Bacta Stim (+25 HP)
+    if (pickup.kind === 'med_gel_stim') {
+      // Glowing green Med-Gel Stim (+25 HP)
       mat.diffuseColor = new Color3(0.15, 0.95, 0.45);
       mat.emissiveColor = new Color3(0.1, 0.85, 0.35);
     } else {
@@ -775,16 +775,16 @@ export class ShootoutPickupMesh {
 }
 
 // ============================================================================
-// HIGH-LEVEL QUEST COORDINATOR CLASS (`NevarroShootoutQuest`)
+// HIGH-LEVEL QUEST COORDINATOR CLASS (`DustportShootoutQuest`)
 // ============================================================================
 
 /**
- * Stateful coordinator for the Multi-Stage Nevarro Town Shootout Quest.
- * Manages stage transitions, wave spawning via `ShootoutSpawner` (`NevarroEnemyManager`),
- * Guild Hall & Armorer's Forge proximity/interact triggers, and glowing Bacta / Fuel
+ * Stateful coordinator for the Multi-Stage Dustport Town Shootout Quest.
+ * Manages stage transitions, wave spawning via `ShootoutSpawner` (`DustportEnemyManager`),
+ * Syndicate Hall & Alloy Foundry proximity/interact triggers, and glowing Med-Gel / Fuel
  * pickup meshes under Babylon `NullEngine` or WebGL.
  */
-export class NevarroShootoutQuest {
+export class DustportShootoutQuest {
   public readonly state: ShootoutQuestState;
   private readonly _spawner: ShootoutSpawner;
   private readonly _scene: Scene | null;
@@ -801,15 +801,15 @@ export class NevarroShootoutQuest {
 
   /**
    * Handle an explicit `[E]` / Touch `[E]` interaction press or walk-in trigger.
-   * - At Guild Hall `(-26, 16)`: starts the shootout (`CONTRACT_AVAILABLE -> WAVE_1_PLAZA`),
+   * - At Syndicate Hall `(-26, 16)`: starts the shootout (`CONTRACT_AVAILABLE -> WAVE_1_PLAZA`),
    *   or restarts the replayable Bounty Hunt if `COMPLETED`.
-   * - At The Armorer's Forge `(-22, -24)`: smelts the Beskar reward when in `RETURN_TO_FORGE`.
+   * - At The Alloy Foundry `(-22, -24)`: smelts the Titanium reward when in `RETURN_TO_FORGE`.
    */
   public tryInteract(playerPos: { x: number; y: number; z?: number }): QuestEvent[] {
     if (
       (this.state.stage === 'CONTRACT_AVAILABLE' ||
         (this.state.stage === 'COMPLETED' && this.state.bountyHuntUnlocked)) &&
-      isNearGuildHallTrigger(playerPos)
+      isNearSyndicateHallTrigger(playerPos)
     ) {
       return acceptShootoutContract(this.state, this._spawner);
     }
@@ -823,32 +823,32 @@ export class NevarroShootoutQuest {
 
   /**
    * Advance the quest by `dt` seconds:
-   * - Checks walk-in triggers at Guild Hall (`CONTRACT_AVAILABLE`) and Armorer's Forge (`RETURN_TO_FORGE`).
-   * - Checks wave enemy defeats, spawns 40% Bacta Stim / Jetpack Fuel Cell drops, and advances waves.
+   * - Checks walk-in triggers at Syndicate Hall (`CONTRACT_AVAILABLE`) and Alloy Foundry (`RETURN_TO_FORGE`).
+   * - Checks wave enemy defeats, spawns 40% Med-Gel Stim / Jetpack Fuel Cell drops, and advances waves.
    * - Auto-collects nearby pickups within `PICKUP_COLLECT_RADIUS_M` and syncs Babylon pickup meshes.
    */
   public update(
     dt: number,
     playerPos: { x: number; y: number; z: number },
-    mandoCombat?: MandoCombatState,
-    mandoPhysics?: { jetpackFuel: number },
+    hunterCombat?: HunterCombatState,
+    hunterPhysics?: { jetpackFuel: number },
     options: { interactPressed?: boolean; walkInTriggers?: boolean } = {},
   ): QuestEvent[] {
     const events: QuestEvent[] = [];
     const allowWalkIn = options.walkInTriggers ?? true;
 
-    // 1. Check Guild Hall start trigger (either [E] press or walk-in trigger)
+    // 1. Check Syndicate Hall start trigger (either [E] press or walk-in trigger)
     if (
       this.state.stage === 'CONTRACT_AVAILABLE' &&
       (options.interactPressed || allowWalkIn) &&
-      isNearGuildHallTrigger(playerPos)
+      isNearSyndicateHallTrigger(playerPos)
     ) {
       events.push(...acceptShootoutContract(this.state, this._spawner));
     } else if (
       this.state.stage === 'COMPLETED' &&
       this.state.bountyHuntUnlocked &&
       options.interactPressed &&
-      isNearGuildHallTrigger(playerPos)
+      isNearSyndicateHallTrigger(playerPos)
     ) {
       events.push(...acceptShootoutContract(this.state, this._spawner));
     }
@@ -865,7 +865,7 @@ export class NevarroShootoutQuest {
       }
     }
 
-    // 3. Check Armorer's Forge reward claim (either [E] press or walk-in trigger)
+    // 3. Check Alloy Foundry reward claim (either [E] press or walk-in trigger)
     if (
       this.state.stage === 'RETURN_TO_FORGE' &&
       (options.interactPressed || allowWalkIn) &&
@@ -878,8 +878,8 @@ export class NevarroShootoutQuest {
     const collected = collectNearbyPickups(
       this.state,
       playerPos,
-      mandoCombat,
-      mandoPhysics,
+      hunterCombat,
+      hunterPhysics,
     );
     for (let i = 0; i < collected.length; i++) {
       const c = collected[i];
@@ -913,7 +913,7 @@ export class NevarroShootoutQuest {
     return getShootoutObjective(this.state);
   }
 
-  /** Reset the current wave (invoked when Mando respawns at Guild Hall/Plaza). */
+  /** Reset the current wave (invoked when Hunter respawns at Syndicate Hall/Plaza). */
   public resetCurrentWave(): QuestEvent[] {
     return resetActiveShootoutWave(this.state, this._spawner);
   }
@@ -934,23 +934,23 @@ export class NevarroShootoutQuest {
 /** Verify all Phase 3 quest constants match Spec 42 §3. */
 export function verifyShootoutQuestConstants(): boolean {
   return (
-    GUILD_HALL_WAYPOINT.x === -26 &&
-    GUILD_HALL_WAYPOINT.y === 16 &&
-    CANTINA_WAYPOINT.x === 24 &&
-    CANTINA_WAYPOINT.y === 18 &&
+    SYNDICATE_HALL_WAYPOINT.x === -26 &&
+    SYNDICATE_HALL_WAYPOINT.y === 16 &&
+    SALOON_WAYPOINT.x === 24 &&
+    SALOON_WAYPOINT.y === 18 &&
     LANDING_PAD_WAYPOINT.x === 58 &&
     LANDING_PAD_WAYPOINT.y === -10 &&
     FORGE_WAYPOINT.x === -22 &&
     FORGE_WAYPOINT.y === -24 &&
-    WAVE_1_STORMTROOPER_COUNT === 5 &&
-    WAVE_2_STORMTROOPER_COUNT === 4 &&
+    WAVE_1_OUTPOST_TROOPER_COUNT === 5 &&
+    WAVE_2_OUTPOST_TROOPER_COUNT === 4 &&
     WAVE_2_JET_TROOPER_COUNT === 2 &&
     WAVE_3_OFFICER_COUNT === 1 &&
     WAVE_3_HEAVY_TROOPER_COUNT === 2 &&
     FORGE_REWARD_CREDITS === 1500 &&
-    BESKAR_RANK_INCREMENT === 1 &&
+    TITANIUM_RANK_INCREMENT === 1 &&
     near(PICKUP_DROP_CHANCE, 0.4) &&
-    BACTA_STIM_HEAL === 25 &&
+    MED_GEL_STIM_HEAL === 25 &&
     JETPACK_FUEL_CELL_AMOUNT === 40
   );
 }

@@ -4,7 +4,7 @@
  *
  * Upstream ships ONLY generic, IP-free "Frontier Bounty: Dustport" strings and a
  * silver/ochre palette via `DEFAULT_FRONTIER_THEME`. An optional local override
- * (`games/mandalorian/local-theme.override.json`, git-ignored) can swap display
+ * (`local-theme.override.json` in the package root, git-ignored) can swap display
  * strings and accent colors at load time without ever touching git.
  *
  * NullEngine-safe: this module is pure procedural TypeScript — no DOM, canvas,
@@ -189,7 +189,7 @@ function mergeTheme(override: FrontierThemeOverride): FrontierThemeConfig {
  * Load the active frontier theme.
  *
  * @param source Optional override: a parsed JSON object (e.g. the contents of
- *   `games/mandalorian/local-theme.override.json`) or a raw JSON string. When
+ *   `local-theme.override.json` in the package root) or a raw JSON string. When
  *   omitted, null, malformed, or of the wrong shape, returns the default theme.
  * @returns A fully-populated {@link FrontierThemeConfig}; never mutates
  *   {@link DEFAULT_FRONTIER_THEME}.

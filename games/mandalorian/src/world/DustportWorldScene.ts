@@ -1,20 +1,20 @@
 /**
- * Mandalorian: Nevarro Frontier — World Scene & Procedural Terrain Generator (Spec 40 §3.3)
+ * Frontier Bounty: Dustport — World Scene & Procedural Terrain Generator (Spec 40 §3.3)
  *
  * Reuses LunarWorldGenerator for deterministic terrain heightfield, craters, and rock scatter,
- * re-themed from airless vacuum to a warm, dusty volcanic/basalt Nevarro frontier atmosphere.
+ * re-themed from airless vacuum to a warm, dusty volcanic/basalt Dustport frontier atmosphere.
  *
  * Key Features:
- * - Uses 'nevarro-season1' seed for outer terrain heightfield & rock scatter
+ * - Uses 'dustport-season1' seed for outer terrain heightfield & rock scatter
  * - Graded town basin: within R <= 85m of (0, 0), smoothly blend terrain elevation to 0.0m
- *   (smoothstep between 65m and 95m) so Nevarro town streets and buildings sit flush
+ *   (smoothstep between 65m and 95m) so Dustport town streets and buildings sit flush
  * - Public groundAt(x, y): returns the blended terrain elevation
  * - Public querySurface(x, y, currentZ): combines groundAt with createTownSurfaceQuery(this.town)
- * - Public readonly town: NevarroTown instance
- * - Builds Nevarro atmosphere: warm dusty sky (#c98a5b), FOGMODE_EXP2 haze, warm directional sun (#ffd4a3)
+ * - Public readonly town: DustportTown instance
+ * - Builds Dustport atmosphere: warm dusty sky (#c98a5b), FOGMODE_EXP2 haze, warm directional sun (#ffd4a3)
  * - Builds procedural terrain mesh using MeshBuilder.CreateGround + procedural RawTexture material
  * - Builds ThinInstance basalt rock scatter outside town plaza (R > 40m)
- * - Builds Babylon.js meshes for all NevarroTown structures (Babylon Y-up: (x, z, y))
+ * - Builds Babylon.js meshes for all DustportTown structures (Babylon Y-up: (x, z, y))
  *
  * Strict Invariants:
  * - Pure procedural code (100% NullEngine-safe, zero DOM/canvas/GLB/PNG dependencies)
@@ -37,11 +37,11 @@ import { HemisphericLight } from '@babylonjs/core/Lights/hemisphericLight';
 // CONSTANTS & CONFIGURATION
 // ============================================================================
 
-/** Nevarro atmosphere sky clear color (warm dusty dusk). */
-export const NEVARRO_SKY_COLOR = new Color3(0.788, 0.541, 0.357); // #c98a5b
+/** Dustport atmosphere sky clear color (warm dusty dusk). */
+export const DUSTPORT_SKY_COLOR = new Color3(0.788, 0.541, 0.357); // #c98a5b
 
-/** Nevarro fog color (warm haze). */
-export const NEVARRO_FOG_COLOR = new Color3(0.788, 0.541, 0.357);
+/** Dustport fog color (warm haze). */
+export const DUSTPORT_FOG_COLOR = new Color3(0.788, 0.541, 0.357);
 
 /** Directional sun color (warm amber). */
 export const SUN_COLOR = new Color3(0.996, 0.831, 0.639); // #ffd4a3
@@ -75,9 +75,9 @@ export const TERRAIN_CELL_SIZE = 2;
 // ============================================================================
 
 /**
- * Landmark registry for Nevarro town points of interest.
+ * Landmark registry for Dustport town points of interest.
  */
-export interface NevarroLandmarkInternal {
+export interface DustportLandmarkInternal {
   id: string;
   name: string;
   description: string;
@@ -108,14 +108,14 @@ export interface ProceduralTextureResult {
 }
 
 // ============================================================================
-// NEVARRO LANDMARKS REGISTRY (Spec 40 §3.3)
+// DUSTPORT LANDMARKS REGISTRY (Spec 40 §3.3)
 // ============================================================================
 
-/** Nevarro town landmarks registry (Spec 40 §3.3). */
-export const NEVARRO_LANDMARKS: readonly NevarroLandmarkInternal[] = [
+/** Dustport town landmarks registry (Spec 40 §3.3). */
+export const DUSTPORT_LANDMARKS: readonly DustportLandmarkInternal[] = [
   {
-    id: 'the-cantina',
-    name: "The Cantina",
+    id: 'the-saloon',
+    name: "Frontier Saloon",
     description: "Iconic curved adobe/mudbrick dome with warm amber glow and walkable rooftop terrace.",
     x: 24,
     y: 18,
@@ -123,8 +123,8 @@ export const NEVARRO_LANDMARKS: readonly NevarroLandmarkInternal[] = [
     radius: 12,
   },
   {
-    id: 'bounty-hunters-guild',
-    name: "Bounty Hunters' Guild Hall",
+    id: 'bounty-hunters-syndicate',
+    name: "Bounty Syndicate Hall",
     description: "Heavy stepped stone hall with arched columns and walkable upper balcony.",
     x: -26,
     y: 16,
@@ -132,9 +132,9 @@ export const NEVARRO_LANDMARKS: readonly NevarroLandmarkInternal[] = [
     radius: 15,
   },
   {
-    id: 'armorer-forge',
-    name: "The Armorer's Forge",
-    description: "Basalt covert alcove with glowing orange crucible/anvil and Beskar ingot stacks.",
+    id: 'foundry-forge',
+    name: "The Alloy Foundry",
+    description: "Basalt covert alcove with glowing orange crucible/anvil and Titanium ingot stacks.",
     x: -22,
     y: -24,
     z: 0,
@@ -152,7 +152,7 @@ export const NEVARRO_LANDMARKS: readonly NevarroLandmarkInternal[] = [
   {
     id: 'durasteel-landing-pad',
     name: "Durasteel Landing Pad & Gunship",
-    description: "Elevated circular landing pad with perimeter lights and Razor-Crest-style twin-engine gunship.",
+    description: "Elevated circular landing pad with perimeter lights and dropship-style twin-engine gunship.",
     x: 58,
     y: -10,
     z: 1.2,
@@ -166,7 +166,7 @@ export const NEVARRO_LANDMARKS: readonly NevarroLandmarkInternal[] = [
 
 /**
  * Generate terrain height at (x, y) using LunarWorldGenerator pattern
- * with Nevarro-specific terrain blending for the town basin.
+ * with Dustport-specific terrain blending for the town basin.
  */
 export function generateTerrainHeight(x: number, y: number): number {
   // Base terrain: gentle rolling hills with basalt ridges
@@ -266,9 +266,9 @@ export function createProceduralGroundTexture(scene: Scene): ProceduralTextureRe
     true,
   );
 
-  texture.name = 'nevarro_ground_texture';
+  texture.name = 'dustport_ground_texture';
 
-  return { texture, name: 'nevarro_ground' };
+  return { texture, name: 'dustport_ground' };
 }
 
 // ============================================================================
@@ -276,7 +276,7 @@ export function createProceduralGroundTexture(scene: Scene): ProceduralTextureRe
 // ============================================================================
 
 /**
- * Create a surface query function for the Nevarro town that returns
+ * Create a surface query function for the Dustport town that returns
  * floor/rooftop elevation and structure ID at any (x, y) location.
  */
 export function createTownSurfaceQuery(): (x: number, y: number, currentZ: number) => {
@@ -345,7 +345,7 @@ export function generateRockScatter(
 }
 
 // ============================================================================
-// NEVARRO TOWN BUILDERS
+// DUSTPORT TOWN BUILDERS
 // ============================================================================
 
 /**
@@ -402,22 +402,22 @@ export function buildCentralPlaza(scene: Scene): Mesh[] {
 }
 
 /**
- * Build The Cantina - adobe dome + archway + warm amber glow + walkable roof.
+ * Build Frontier Saloon - adobe dome + archway + warm amber glow + walkable roof.
  */
-export function buildCantina(scene: Scene): Mesh[] {
+export function buildSaloon(scene: Scene): Mesh[] {
   const meshes: Mesh[] = [];
-  const cantinaRadius = 10;
+  const saloonRadius = 10;
   const roofZ = 5.2;
 
   // Main dome structure (simplified as cylinder with rounded top)
   const mainMesh = MeshBuilder.CreateCylinder(
-    'cantina-main',
-    { height: roofZ, diameter: cantinaRadius * 2, tessellation: 16 },
+    'saloon-main',
+    { height: roofZ, diameter: saloonRadius * 2, tessellation: 16 },
     scene,
   );
 
   // Adobe/mudbrick material
-  const mainMat = new StandardMaterial('cantina-main-material', scene);
+  const mainMat = new StandardMaterial('saloon-main-material', scene);
   mainMat.diffuseColor = new Color3(0.7, 0.5, 0.35);
   mainMat.specularColor = new Color3(0.1, 0.1, 0.1);
   mainMesh.material = mainMat;
@@ -427,23 +427,23 @@ export function buildCantina(scene: Scene): Mesh[] {
 
   // Archway
   const arch = MeshBuilder.CreateTorus(
-    'cantina-arch',
+    'saloon-arch',
     { thickness: 0.3, diameter: 6, tessellation: 12 },
     scene,
   );
 
   arch.rotation.x = Math.PI / 2;
   arch.position.y = 1.5;
-  arch.position.z = cantinaRadius - 0.5;
+  arch.position.z = saloonRadius - 0.5;
 
-  const archMat = new StandardMaterial('cantina-arch-material', scene);
+  const archMat = new StandardMaterial('saloon-arch-material', scene);
   archMat.diffuseColor = new Color3(0.65, 0.45, 0.3);
   arch.material = archMat;
 
   meshes.push(arch);
 
   // Warm amber interior glow point light
-  const glowLight = new PointLight('cantina-glow', new Vector3(24, roofZ * 0.7, 18), scene);
+  const glowLight = new PointLight('saloon-glow', new Vector3(24, roofZ * 0.7, 18), scene);
   glowLight.intensity = 2;
   glowLight.diffuse = new Color3(1, 0.7, 0.3);
   glowLight.specular = new Color3(0.5, 0.3, 0.1);
@@ -452,9 +452,9 @@ export function buildCantina(scene: Scene): Mesh[] {
 }
 
 /**
- * Build Bounty Hunters' Guild Hall - stepped stone hall + columns + walkable roof.
+ * Build Bounty Syndicate Hall - stepped stone hall + columns + walkable roof.
  */
-export function buildGuildHall(scene: Scene): Mesh[] {
+export function buildSyndicateHall(scene: Scene): Mesh[] {
   const meshes: Mesh[] = [];
   const width = 18;
   const depth = 14;
@@ -463,7 +463,7 @@ export function buildGuildHall(scene: Scene): Mesh[] {
 
   // Main stepped hall
   const hallMesh = MeshBuilder.CreateBox(
-    'guild-hall-main',
+    'syndicate-hall-main',
     {
       width,
       depth,
@@ -473,7 +473,7 @@ export function buildGuildHall(scene: Scene): Mesh[] {
   );
 
   // Stepped stone material
-  const hallMat = new StandardMaterial('guild-hall-material', scene);
+  const hallMat = new StandardMaterial('syndicate-hall-material', scene);
   hallMat.diffuseColor = new Color3(0.5, 0.48, 0.45);
   hallMat.specularColor = new Color3(0.15, 0.15, 0.15);
   hallMesh.material = hallMat;
@@ -486,7 +486,7 @@ export function buildGuildHall(scene: Scene): Mesh[] {
   for (let i = 0; i < columnCount; i++) {
     const colX = (i - (columnCount - 1) / 2) * (width / 3);
     const column = MeshBuilder.CreateCylinder(
-      `guild-column-${i}`,
+      `syndicate-column-${i}`,
       { height: columnHeight, diameter: 0.6 },
       scene,
     );
@@ -495,7 +495,7 @@ export function buildGuildHall(scene: Scene): Mesh[] {
     column.position.y = columnHeight / 2;
     column.position.z = -depth / 2 + 1;
 
-    const colMat = new StandardMaterial(`guild-col-material-${i}`, scene);
+    const colMat = new StandardMaterial(`syndicate-col-material-${i}`, scene);
     colMat.diffuseColor = new Color3(0.48, 0.46, 0.44);
     column.material = colMat;
 
@@ -506,7 +506,7 @@ export function buildGuildHall(scene: Scene): Mesh[] {
 }
 
 /**
- * Build The Armorer's Forge - basalt alcove + glowing orange crucible/anvil.
+ * Build The Alloy Foundry - basalt alcove + glowing orange crucible/anvil.
  */
 export function buildArmoryForge(scene: Scene): Mesh[] {
   const meshes: Mesh[] = [];
@@ -681,23 +681,23 @@ export function buildDurasteelLandingPad(scene: Scene): Mesh[] {
 }
 
 // ============================================================================
-// NEVARRO WORLD SCENE CLASS
+// DUSTPORT WORLD SCENE CLASS
 // ============================================================================
 
 /**
- * Nevarro World Scene - builds the complete Babylon.js scene with terrain,
- * town structures, rock scatter, and Nevarro atmosphere.
+ * Dustport World Scene - builds the complete Babylon.js scene with terrain,
+ * town structures, rock scatter, and Dustport atmosphere.
  */
-export class NevarroWorldScene {
+export class DustportWorldScene {
   public readonly scene: Scene;
   public readonly groundMesh: Mesh;
   public readonly rocks: Mesh[];
-  public readonly landmarks: NevarroLandmarkInternal[];
+  public readonly landmarks: DustportLandmarkInternal[];
 
   private _groundTexture: RawTexture | null = null;
 
   /**
-   * Create a new Nevarro World Scene.
+   * Create a new Dustport World Scene.
    */
   constructor(scene: Scene) {
     this.scene = scene;
@@ -715,7 +715,7 @@ export class NevarroWorldScene {
     this.setupAtmosphere(scene);
 
     // Initialize landmarks registry
-    this.landmarks = NEVARRO_LANDMARKS.map((landmark) => ({
+    this.landmarks = DUSTPORT_LANDMARKS.map((landmark) => ({
       ...landmark,
       mesh: undefined,
     }));
@@ -740,7 +740,7 @@ export class NevarroWorldScene {
     // Create a simple ground plane for NullEngine smoke tests
     // (heightmap requires image data in v9.26+)
     const ground = MeshBuilder.CreateGround(
-      'nevarro-terrain',
+      'dustport-terrain',
       {
         width: size * cellSize,
         height: size * cellSize,
@@ -752,19 +752,19 @@ export class NevarroWorldScene {
   }
 
   /**
-   * Build all Nevarro town structures.
+   * Build all Dustport town structures.
    */
   private buildTown(scene: Scene): void {
     // Central Plaza
     buildCentralPlaza(scene);
 
-    // The Cantina
-    buildCantina(scene);
+    // Frontier Saloon
+    buildSaloon(scene);
 
-    // Bounty Hunters' Guild Hall
-    buildGuildHall(scene);
+    // Bounty Syndicate Hall
+    buildSyndicateHall(scene);
 
-    // The Armorer's Forge
+    // The Alloy Foundry
     buildArmoryForge(scene);
 
     // Market Bazaar & Vaporators
@@ -775,21 +775,21 @@ export class NevarroWorldScene {
   }
 
   /**
-   * Set up Nevarro atmosphere: sky color, fog, lighting.
+   * Set up Dustport atmosphere: sky color, fog, lighting.
    */
   private setupAtmosphere(scene: Scene): void {
     // Sky color (Babylon.js v9.26+ requires Color4)
-    scene.clearColor = NEVARRO_SKY_COLOR.toColor4(1.0);
+    scene.clearColor = DUSTPORT_SKY_COLOR.toColor4(1.0);
     scene.ambientColor = new Color3(0.4, 0.35, 0.3);
 
     // Fog disabled for smoke tests (Babylon.js v9.26+ type changes)
     scene.fogMode = Scene.FOGMODE_NONE;
-    // scene.fogColor = NEVARRO_FOG_COLOR; // Disabled due to type mismatch
+    // scene.fogColor = DUSTPORT_FOG_COLOR; // Disabled due to type mismatch
     scene.fogDensity = 0.015;
 
     // Directional sun (warm amber)
     const sun = new DirectionalLight(
-      'nevarro-sun',
+      'dustport-sun',
       new Vector3(1, -1, 0.5),
       scene,
     );
@@ -800,7 +800,7 @@ export class NevarroWorldScene {
 
     // Hemispheric fill light (cool blue-gray from sky, warm brown from ground)
     const hemiLight = new HemisphericLight(
-      'nevarro-fill',
+      'dustport-fill',
       new Vector3(0, 1, 0),
       scene,
     );
@@ -840,4 +840,4 @@ export class NevarroWorldScene {
 // EXPORTS
 // ============================================================================
 
-export default NevarroWorldScene;
+export default DustportWorldScene;

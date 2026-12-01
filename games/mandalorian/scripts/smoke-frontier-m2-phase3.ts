@@ -2,25 +2,25 @@
  * Spec 42 Phase 3 smoke verification suite (TASK-PLAY-089c)
  *
  * Headless, pure-procedural NullEngine-safe verification of
- * `quests/NevarroShootoutQuest.ts` — Multi-Stage Shootout Quest.
+ * `quests/DustportShootoutQuest.ts` — Multi-Stage Shootout Quest.
  *
- * Runs under `npx tsx scripts/smoke-mandalorian-m2-phase3.ts`
+ * Runs under `npx tsx scripts/smoke-frontier-m2-phase3.ts`
  * (exit 0 == all green). Zero DOM/canvas/GLB dependencies.
  *
  * Covers every Spec 42 §3 Phase 3 requirement:
  *
  *   A. Constants & Waypoints:
- *      - `GUILD_HALL_WAYPOINT` = `(-26, 16)`
- *      - `CANTINA_WAYPOINT` = `(24, 18)`
+ *      - `SYNDICATE_HALL_WAYPOINT` = `(-26, 16)`
+ *      - `SALOON_WAYPOINT` = `(24, 18)`
  *      - `LANDING_PAD_WAYPOINT` = `(58, -10)`
  *      - `FORGE_WAYPOINT` = `(-22, -24)`
- *      - Wave counts (Wave 1: 5 Stormtroopers; Wave 2: 4 Stormtroopers + 2 Jet-Troopers;
- *        Wave 3: 1 Imperial Officer + 2 Heavy Troopers)
- *      - Reward constants (`+1,500 Credits`, `beskarRank++`, `bountyHuntUnlocked`)
- *      - Drops (`40%` chance, Bacta Stim `+25 HP`, Jetpack Fuel Cell `+40 Fuel`)
- *   B. 5-Stage Progression (`CONTRACT_AVAILABLE` -> `WAVE_1_PLAZA` -> `WAVE_2_CANTINA`
+ *      - Wave counts (Wave 1: 5 Outpost Troopers; Wave 2: 4 Outpost Troopers + 2 Jet-Troopers;
+ *        Wave 3: 1 Commander + 2 Heavy Troopers)
+ *      - Reward constants (`+1,500 Credits`, `titaniumRank++`, `bountyHuntUnlocked`)
+ *      - Drops (`40%` chance, Med-Gel Stim `+25 HP`, Jetpack Fuel Cell `+40 Fuel`)
+ *   B. 5-Stage Progression (`CONTRACT_AVAILABLE` -> `WAVE_1_PLAZA` -> `WAVE_2_SALOON`
  *      -> `WAVE_3_LANDING_PAD` -> `RETURN_TO_FORGE` -> `COMPLETED` + replayable Bounty Hunt)
- *   C. Drops & Pickups (40% roll, glowing green Bacta Stim +25 HP, cyan Jetpack Fuel Cell +40 Fuel,
+ *   C. Drops & Pickups (40% roll, glowing green Med-Gel Stim +25 HP, cyan Jetpack Fuel Cell +40 Fuel,
  *      NullEngine procedural pickup mesh creation & disposal)
  */
 
@@ -28,19 +28,19 @@ import { NullEngine } from '@babylonjs/core/Engines/nullEngine.js';
 import { Scene } from '@babylonjs/core/scene.js';
 
 import {
-  GUILD_HALL_WAYPOINT,
-  CANTINA_WAYPOINT,
+  SYNDICATE_HALL_WAYPOINT,
+  SALOON_WAYPOINT,
   LANDING_PAD_WAYPOINT,
   FORGE_WAYPOINT,
-  WAVE_1_STORMTROOPER_COUNT,
-  WAVE_2_STORMTROOPER_COUNT,
+  WAVE_1_OUTPOST_TROOPER_COUNT,
+  WAVE_2_OUTPOST_TROOPER_COUNT,
   WAVE_2_JET_TROOPER_COUNT,
   WAVE_3_OFFICER_COUNT,
   WAVE_3_HEAVY_TROOPER_COUNT,
   FORGE_REWARD_CREDITS,
-  BESKAR_RANK_INCREMENT,
+  TITANIUM_RANK_INCREMENT,
   PICKUP_DROP_CHANCE,
-  BACTA_STIM_HEAL,
+  MED_GEL_STIM_HEAL,
   JETPACK_FUEL_CELL_AMOUNT,
   createShootoutQuestState,
   acceptShootoutContract,
@@ -48,28 +48,28 @@ import {
   claimForgeReward,
   collectNearbyPickups,
   getShootoutObjective,
-  isNearGuildHallTrigger,
+  isNearSyndicateHallTrigger,
   isNearForgeTrigger,
-  NevarroShootoutQuest,
+  DustportShootoutQuest,
   verifyShootoutQuestConstants,
-} from '../src/quests/NevarroShootoutQuest.ts';
+} from '../src/quests/DustportShootoutQuest.ts';
 
 import {
-  NevarroEnemyManager,
-} from '../src/combat/NevarroEnemies.ts';
+  DustportEnemyManager,
+} from '../src/combat/DustportEnemies.ts';
 
 import {
-  createInitialMandoCombatState,
+  createInitialHunterCombatState,
 } from '../src/combat/BlasterCombat.ts';
 
 import {
-  createInitialMandoState,
-} from '../src/MandoPhysics.ts';
+  createInitialHunterState,
+} from '../src/HunterPhysics.ts';
 
 import {
-  createNevarroTown,
+  createDustportTown,
   getTownColliders,
-} from '../src/NevarroTown.ts';
+} from '../src/DustportTown.ts';
 
 // ---------------------------------------------------------------------------
 // Check bookkeeping
@@ -103,12 +103,12 @@ section('A1. Quest Waypoints, Wave Compositions & Drop Constants');
 {
   check('verifyShootoutQuestConstants() green', verifyShootoutQuestConstants());
   check(
-    'GUILD_HALL_WAYPOINT = (-26, 16)',
-    GUILD_HALL_WAYPOINT.x === -26 && GUILD_HALL_WAYPOINT.y === 16,
+    'SYNDICATE_HALL_WAYPOINT = (-26, 16)',
+    SYNDICATE_HALL_WAYPOINT.x === -26 && SYNDICATE_HALL_WAYPOINT.y === 16,
   );
   check(
-    'CANTINA_WAYPOINT = (24, 18)',
-    CANTINA_WAYPOINT.x === 24 && CANTINA_WAYPOINT.y === 18,
+    'SALOON_WAYPOINT = (24, 18)',
+    SALOON_WAYPOINT.x === 24 && SALOON_WAYPOINT.y === 18,
   );
   check(
     'LANDING_PAD_WAYPOINT = (58, -10)',
@@ -118,15 +118,15 @@ section('A1. Quest Waypoints, Wave Compositions & Drop Constants');
     'FORGE_WAYPOINT = (-22, -24)',
     FORGE_WAYPOINT.x === -22 && FORGE_WAYPOINT.y === -24,
   );
-  check('WAVE_1_STORMTROOPER_COUNT = 5', WAVE_1_STORMTROOPER_COUNT === 5);
-  check('WAVE_2_STORMTROOPER_COUNT = 4', WAVE_2_STORMTROOPER_COUNT === 4);
+  check('WAVE_1_OUTPOST_TROOPER_COUNT = 5', WAVE_1_OUTPOST_TROOPER_COUNT === 5);
+  check('WAVE_2_OUTPOST_TROOPER_COUNT = 4', WAVE_2_OUTPOST_TROOPER_COUNT === 4);
   check('WAVE_2_JET_TROOPER_COUNT = 2', WAVE_2_JET_TROOPER_COUNT === 2);
   check('WAVE_3_OFFICER_COUNT = 1', WAVE_3_OFFICER_COUNT === 1);
   check('WAVE_3_HEAVY_TROOPER_COUNT = 2', WAVE_3_HEAVY_TROOPER_COUNT === 2);
   check('FORGE_REWARD_CREDITS = 1500', FORGE_REWARD_CREDITS === 1500);
-  check('BESKAR_RANK_INCREMENT = 1', BESKAR_RANK_INCREMENT === 1);
+  check('TITANIUM_RANK_INCREMENT = 1', TITANIUM_RANK_INCREMENT === 1);
   check('PICKUP_DROP_CHANCE = 0.40 (40%)', near(PICKUP_DROP_CHANCE, 0.4));
-  check('BACTA_STIM_HEAL = +25 HP', BACTA_STIM_HEAL === 25);
+  check('MED_GEL_STIM_HEAL = +25 HP', MED_GEL_STIM_HEAL === 25);
   check('JETPACK_FUEL_CELL_AMOUNT = +40 Fuel', JETPACK_FUEL_CELL_AMOUNT === 40);
 }
 
@@ -136,23 +136,23 @@ section('A1. Quest Waypoints, Wave Compositions & Drop Constants');
 
 section('B1. Stage 1 (CONTRACT_AVAILABLE) -> Stage 2 (WAVE_1_PLAZA)');
 {
-  const town = createNevarroTown();
+  const town = createDustportTown();
   const colliders = getTownColliders(town);
-  const manager = new NevarroEnemyManager({ colliders });
+  const manager = new DustportEnemyManager({ colliders });
   const quest = createShootoutQuestState({ rng: () => 0.99 }); // disable random drops in pure stage test
 
   check('Initial stage is CONTRACT_AVAILABLE', quest.stage === 'CONTRACT_AVAILABLE');
   const obj0 = getShootoutObjective(quest);
   check(
-    'Stage 1 waypoint points to Guild Hall (-26, 16)',
+    'Stage 1 waypoint points to Syndicate Hall (-26, 16)',
     obj0.waypoint.x === -26 && obj0.waypoint.y === 16,
   );
   check(
-    'Guild Hall trigger detects Mando at (-26, 16)',
-    isNearGuildHallTrigger({ x: -26, y: 16 }) && !isNearGuildHallTrigger({ x: 20, y: 20 }),
+    'Syndicate Hall trigger detects Hunter at (-26, 16)',
+    isNearSyndicateHallTrigger({ x: -26, y: 16 }) && !isNearSyndicateHallTrigger({ x: 20, y: 20 }),
   );
 
-  // Accept contract -> transitions to WAVE_1_PLAZA and spawns 5 Stormtroopers
+  // Accept contract -> transitions to WAVE_1_PLAZA and spawns 5 Outpost Troopers
   const ev1 = acceptShootoutContract(quest, manager);
   check('Transitioned to WAVE_1_PLAZA', quest.stage === 'WAVE_1_PLAZA');
   check(
@@ -166,11 +166,11 @@ section('B1. Stage 1 (CONTRACT_AVAILABLE) -> Stage 2 (WAVE_1_PLAZA)');
   const wave1Living = manager.getLivingEnemies();
   check('5 living enemies spawned in Wave 1', wave1Living.length === 5);
   check(
-    'All 5 Wave 1 enemies are stormtroopers',
-    wave1Living.every((e) => e.archetype === 'stormtrooper'),
+    'All 5 Wave 1 enemies are outpost_troopers',
+    wave1Living.every((e) => e.archetype === 'outpost_trooper'),
   );
 
-  // Defeat 3 of the 5 Stormtroopers -> remains in WAVE_1_PLAZA with 2 remaining
+  // Defeat 3 of the 5 Outpost Troopers -> remains in WAVE_1_PLAZA with 2 remaining
   for (let i = 0; i < 3; i++) {
     const enemy = wave1Living[i];
     if (enemy) {
@@ -182,7 +182,7 @@ section('B1. Stage 1 (CONTRACT_AVAILABLE) -> Stage 2 (WAVE_1_PLAZA)');
   check('Stays in WAVE_1_PLAZA while 2 troopers remain alive', quest.stage === 'WAVE_1_PLAZA');
   check('currentWaveRemaining = 2', quest.currentWaveRemaining === 2);
 
-  // Defeat final 2 Stormtroopers -> automatically transitions to WAVE_2_CANTINA!
+  // Defeat final 2 Outpost Troopers -> automatically transitions to WAVE_2_SALOON!
   for (let i = 3; i < 5; i++) {
     const enemy = wave1Living[i];
     if (enemy) {
@@ -192,23 +192,23 @@ section('B1. Stage 1 (CONTRACT_AVAILABLE) -> Stage 2 (WAVE_1_PLAZA)');
   }
   const ev2 = stepShootoutQuest(quest, manager, 0.5);
 
-  section('B2. Stage 3 (WAVE_2_CANTINA: 4 Stormtroopers + 2 Jet-Troopers)');
-  check('Transitioned to WAVE_2_CANTINA', quest.stage === 'WAVE_2_CANTINA');
+  section('B2. Stage 3 (WAVE_2_SALOON: 4 Outpost Troopers + 2 Jet-Troopers)');
+  check('Transitioned to WAVE_2_SALOON', quest.stage === 'WAVE_2_SALOON');
   check(
-    'Emitted wave_start event for WAVE_2_CANTINA with count 6',
+    'Emitted wave_start event for WAVE_2_SALOON with count 6',
     ev2.some(
-      (e) => e.kind === 'wave_start' && e.stage === 'WAVE_2_CANTINA' && e.count === 6,
+      (e) => e.kind === 'wave_start' && e.stage === 'WAVE_2_SALOON' && e.count === 6,
     ),
   );
 
   const wave2Living = manager.getLivingEnemies();
-  const w2Storm = wave2Living.filter((e) => e.archetype === 'stormtrooper');
+  const w2Storm = wave2Living.filter((e) => e.archetype === 'outpost_trooper');
   const w2Jet = wave2Living.filter((e) => e.archetype === 'jet_trooper');
   check('Wave 2 has 6 living enemies total', wave2Living.length === 6);
-  check('Wave 2 has 4 Stormtroopers', w2Storm.length === 4);
+  check('Wave 2 has 4 Outpost Troopers', w2Storm.length === 4);
   check('Wave 2 has 2 Jet-Troopers', w2Jet.length === 2);
   check(
-    'Wave 2 objective waypoint is The Cantina (24, 18)',
+    'Wave 2 objective waypoint is Frontier Saloon (24, 18)',
     getShootoutObjective(quest).waypoint.x === 24 &&
       getShootoutObjective(quest).waypoint.y === 18,
   );
@@ -220,7 +220,7 @@ section('B1. Stage 1 (CONTRACT_AVAILABLE) -> Stage 2 (WAVE_1_PLAZA)');
   }
   const ev3 = stepShootoutQuest(quest, manager, 0.5);
 
-  section('B3. Stage 4 (WAVE_3_LANDING_PAD: Imperial Officer + 2 Heavy Troopers)');
+  section('B3. Stage 4 (WAVE_3_LANDING_PAD: Commander + 2 Heavy Troopers)');
   check('Transitioned to WAVE_3_LANDING_PAD', quest.stage === 'WAVE_3_LANDING_PAD');
   check(
     'Emitted wave_start event for WAVE_3_LANDING_PAD with count 3',
@@ -233,10 +233,10 @@ section('B1. Stage 1 (CONTRACT_AVAILABLE) -> Stage 2 (WAVE_1_PLAZA)');
   );
 
   const wave3Living = manager.getLivingEnemies();
-  const w3Officer = wave3Living.filter((e) => e.archetype === 'imperial_officer');
+  const w3Officer = wave3Living.filter((e) => e.archetype === 'commander');
   const w3Heavy = wave3Living.filter((e) => e.archetype === 'heavy_trooper');
   check('Wave 3 has 3 living enemies total', wave3Living.length === 3);
-  check('Wave 3 has 1 Imperial Officer (boss)', w3Officer.length === 1 && w3Officer[0]?.hasBossBar === true);
+  check('Wave 3 has 1 Commander (boss)', w3Officer.length === 1 && w3Officer[0]?.hasBossBar === true);
   check('Wave 3 has 2 Heavy Troopers', w3Heavy.length === 2);
   check(
     'Wave 3 objective waypoint is Landing Pad (58, -10)',
@@ -251,7 +251,7 @@ section('B1. Stage 1 (CONTRACT_AVAILABLE) -> Stage 2 (WAVE_1_PLAZA)');
   }
   const ev4 = stepShootoutQuest(quest, manager, 0.5);
 
-  section('B4. Stage 5 (RETURN_TO_FORGE) & Beskar Reward Claim');
+  section('B4. Stage 5 (RETURN_TO_FORGE) & Titanium Reward Claim');
   check('Transitioned to RETURN_TO_FORGE', quest.stage === 'RETURN_TO_FORGE');
   check(
     'Emitted return_to_forge event at (-22, -24)',
@@ -263,42 +263,42 @@ section('B1. Stage 1 (CONTRACT_AVAILABLE) -> Stage 2 (WAVE_1_PLAZA)');
     ),
   );
   check(
-    'Stage 5 objective waypoint is The Armorer\'s Forge (-22, -24)',
+    'Stage 5 objective waypoint is The Foundry\'s Forge (-22, -24)',
     getShootoutObjective(quest).waypoint.x === -22 &&
       getShootoutObjective(quest).waypoint.y === -24,
   );
   check(
-    'Forge trigger detects Mando at (-22, -24)',
+    'Forge trigger detects Hunter at (-22, -24)',
     isNearForgeTrigger({ x: -22, y: -24 }) && !isNearForgeTrigger({ x: 0, y: 0 }),
   );
 
-  // Claim Forge reward -> +1,500 Credits, beskarRank++, unlocks replayable Bounty Hunt
+  // Claim Forge reward -> +1,500 Credits, titaniumRank++, unlocks replayable Bounty Hunt
   const rewardEvents = claimForgeReward(quest);
   check('Transitioned to COMPLETED after claiming Forge reward', quest.stage === 'COMPLETED');
   check('Awarded +1,500 Credits', quest.credits === 1500);
-  check('Incremented beskarRank to 1', quest.beskarRank === 1);
+  check('Incremented titaniumRank to 1', quest.titaniumRank === 1);
   check('Unlocked replayable Bounty Hunt', quest.bountyHuntUnlocked === true);
   check(
-    'Emitted reward event with credits=1500, beskarRank=1',
+    'Emitted reward event with credits=1500, titaniumRank=1',
     rewardEvents.length === 1 &&
       rewardEvents[0]?.kind === 'reward' &&
       rewardEvents[0].credits === 1500 &&
-      rewardEvents[0].beskarRank === 1,
+      rewardEvents[0].titaniumRank === 1,
   );
 }
 
 // ===========================================================================
-// C. DROPS, PICKUPS & NULLENGINE COORDINATOR (`NevarroShootoutQuest`)
+// C. DROPS, PICKUPS & NULLENGINE COORDINATOR (`DustportShootoutQuest`)
 // ===========================================================================
 
-section('C1. 40% Drop Roll, Bacta Stim (+25 HP) & Jetpack Fuel Cell (+40 Fuel) under NullEngine');
+section('C1. 40% Drop Roll, Med-Gel Stim (+25 HP) & Jetpack Fuel Cell (+40 Fuel) under NullEngine');
 {
   const engine = new NullEngine({ renderWidth: 64, renderHeight: 64 } as never);
   const scene = new Scene(engine);
-  const manager = new NevarroEnemyManager({ scene });
+  const manager = new DustportEnemyManager({ scene });
 
   // Sequence of deterministic RNG values:
-  // Enemy 1 defeat: roll 0.15 (< 0.40 -> drop!), kind roll 0.20 (< 0.50 -> bacta_stim)
+  // Enemy 1 defeat: roll 0.15 (< 0.40 -> drop!), kind roll 0.20 (< 0.50 -> med_gel_stim)
   // Enemy 2 defeat: roll 0.25 (< 0.40 -> drop!), kind roll 0.80 (>= 0.50 -> jetpack_fuel_cell)
   // Enemy 3 defeat: roll 0.75 (>= 0.40 -> no drop)
   const rngQueue = [0.15, 0.20, 0.25, 0.80, 0.75, 0.90, 0.90];
@@ -309,15 +309,15 @@ section('C1. 40% Drop Roll, Bacta Stim (+25 HP) & Jetpack Fuel Cell (+40 Fuel) u
     return val;
   };
 
-  const shootout = new NevarroShootoutQuest(manager, {
+  const shootout = new DustportShootoutQuest(manager, {
     scene,
     rng: deterministicRng,
   });
 
-  // 1. Walk into Guild Hall (-26, 16) -> auto-starts WAVE_1_PLAZA
+  // 1. Walk into Syndicate Hall (-26, 16) -> auto-starts WAVE_1_PLAZA
   const startEv = shootout.update(0.1, { x: -26, y: 16, z: 0 });
   check(
-    'Walking into Guild Hall (-26, 16) starts WAVE_1_PLAZA',
+    'Walking into Syndicate Hall (-26, 16) starts WAVE_1_PLAZA',
     shootout.state.stage === 'WAVE_1_PLAZA' &&
       startEv.some((e) => e.kind === 'wave_start'),
   );
@@ -334,41 +334,41 @@ section('C1. 40% Drop Roll, Bacta Stim (+25 HP) & Jetpack Fuel Cell (+40 Fuel) u
   e3.health = 0;
   e3.alive = false;
 
-  // Step with Mando far from drops so they don't immediately auto-collect
+  // Step with Hunter far from drops so they don't immediately auto-collect
   const dropEvents = shootout.update(0.1, { x: -40, y: 40, z: 0 });
   const dropped = dropEvents.filter((e) => e.kind === 'pickup_dropped');
   check('2 of 3 defeated enemies dropped pickups per 40% RNG roll', dropped.length === 2);
-  check('First pickup is glowing green bacta_stim', shootout.state.pickups[0]?.kind === 'bacta_stim');
+  check('First pickup is glowing green med_gel_stim', shootout.state.pickups[0]?.kind === 'med_gel_stim');
   check('Second pickup is cyan jetpack_fuel_cell', shootout.state.pickups[1]?.kind === 'jetpack_fuel_cell');
 
-  // 3. Move Mando over Pickup 1 (Bacta Stim) with 60 HP -> restores +25 HP to 85 HP
-  const mandoCombat = createInitialMandoCombatState({ health: 60 });
-  const mandoPhys = createInitialMandoState({ jetpackFuel: 45 });
+  // 3. Move Hunter over Pickup 1 (Med-Gel Stim) with 60 HP -> restores +25 HP to 85 HP
+  const hunterCombat = createInitialHunterCombatState({ health: 60 });
+  const hunterPhys = createInitialHunterState({ jetpackFuel: 45 });
   const p1 = shootout.state.pickups[0]!;
   const collectEv1 = shootout.update(
     0.1,
     { x: p1.x, y: p1.y, z: 0 },
-    mandoCombat,
-    mandoPhys,
+    hunterCombat,
+    hunterPhys,
   );
   check(
-    'Collecting Bacta Stim restores +25 HP (60 -> 85)',
-    near(mandoCombat.health, 85) &&
+    'Collecting Med-Gel Stim restores +25 HP (60 -> 85)',
+    near(hunterCombat.health, 85) &&
       p1.collected &&
-      collectEv1.some((e) => e.kind === 'pickup_collected' && e.pickupKind === 'bacta_stim'),
+      collectEv1.some((e) => e.kind === 'pickup_collected' && e.pickupKind === 'med_gel_stim'),
   );
 
-  // 4. Move Mando over Pickup 2 (Jetpack Fuel Cell) with 45 Fuel -> restores +40 Fuel to 85 Fuel
+  // 4. Move Hunter over Pickup 2 (Jetpack Fuel Cell) with 45 Fuel -> restores +40 Fuel to 85 Fuel
   const p2 = shootout.state.pickups[1]!;
   const collectEv2 = shootout.update(
     0.1,
     { x: p2.x, y: p2.y, z: 0 },
-    mandoCombat,
-    mandoPhys,
+    hunterCombat,
+    hunterPhys,
   );
   check(
     'Collecting Jetpack Fuel Cell restores +40 Fuel (45 -> 85)',
-    near(mandoPhys.jetpackFuel, 85) &&
+    near(hunterPhys.jetpackFuel, 85) &&
       p2.collected &&
       collectEv2.some((e) => e.kind === 'pickup_collected' && e.pickupKind === 'jetpack_fuel_cell'),
   );
@@ -378,7 +378,7 @@ section('C1. 40% Drop Roll, Bacta Stim (+25 HP) & Jetpack Fuel Cell (+40 Fuel) u
     e.health = 0;
     e.alive = false;
   }
-  shootout.update(0.1, { x: 0, y: 0, z: 0 }); // -> WAVE_2_CANTINA
+  shootout.update(0.1, { x: 0, y: 0, z: 0 }); // -> WAVE_2_SALOON
   for (const e of manager.getLivingEnemies()) {
     e.health = 0;
     e.alive = false;
@@ -391,23 +391,23 @@ section('C1. 40% Drop Roll, Bacta Stim (+25 HP) & Jetpack Fuel Cell (+40 Fuel) u
   shootout.update(0.1, { x: 58, y: -10, z: 1.2 }); // -> RETURN_TO_FORGE
   check('Reached RETURN_TO_FORGE', shootout.state.stage === 'RETURN_TO_FORGE');
 
-  // Walk into Armorer's Forge (-22, -24)
+  // Walk into Alloy Foundry (-22, -24)
   shootout.update(0.1, { x: -22, y: -24, z: 0 });
   check(
-    'Walking into Armorer\'s Forge claims +1500 Credits & beskarRank=1',
+    'Walking into Foundry\'s Forge claims +1500 Credits & titaniumRank=1',
     shootout.state.stage === 'COMPLETED' &&
       shootout.state.credits === 1500 &&
-      shootout.state.beskarRank === 1 &&
+      shootout.state.titaniumRank === 1 &&
       shootout.state.bountyHuntUnlocked,
   );
 
-  // Replayable Bounty Hunt: press [E] / tryInteract at Guild Hall (-26, 16) starts a new shootout!
+  // Replayable Bounty Hunt: press [E] / tryInteract at Syndicate Hall (-26, 16) starts a new shootout!
   const replayEv = shootout.tryInteract({ x: -26, y: 16 });
   check(
-    'Replayable Bounty Hunt restarts WAVE_1_PLAZA at Guild Hall while preserving credits & beskarRank',
+    'Replayable Bounty Hunt restarts WAVE_1_PLAZA at Syndicate Hall while preserving credits & titaniumRank',
     shootout.state.stage === 'WAVE_1_PLAZA' &&
       shootout.state.credits === 1500 &&
-      shootout.state.beskarRank === 1 &&
+      shootout.state.titaniumRank === 1 &&
       replayEv.some((e) => e.kind === 'wave_start'),
   );
 
@@ -423,8 +423,8 @@ section('C1. 40% Drop Roll, Bacta Stim (+25 HP) & Jetpack Fuel Cell (+40 Fuel) u
 
 console.log(`\n${'='.repeat(58)}`);
 if (failures.length > 0) {
-  console.error(`💥 smoke-mandalorian-m2-phase3: ${failures.length} FAILURE(S):`);
+  console.error(`💥 smoke-frontier-m2-phase3: ${failures.length} FAILURE(S):`);
   for (const f of failures) console.error(`   - ${f}`);
   process.exit(1);
 }
-console.log(`🎉 smoke-mandalorian-m2-phase3: ALL ${passed} CHECKS GREEN`);
+console.log(`🎉 smoke-frontier-m2-phase3: ALL ${passed} CHECKS GREEN`);

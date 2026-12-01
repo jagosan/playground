@@ -1,29 +1,29 @@
 /**
- * Mandalorian: Nevarro Frontier — Imperial & Guild Hostiles (Spec 42 §3 Phase 2)
+ * Frontier Bounty: Dustport — Syndicate Hostiles (Spec 42 §3 Phase 2)
  *
  * Procedural Babylon.js enemy archetypes and AI state machine for the
- * Season 1 Nevarro Town Shootout:
+ * Season 1 Dustport Town Shootout:
  *
  * - Procedural Babylon.js Enemy Archetypes:
- *   - `stormtrooper`: White plastoid armor, black visor/joints, E-11 blaster
+ *   - `outpost_trooper`: White plastoid armor, black visor/joints, E-11 blaster
  *     (`HP: 60`, `walkSpeed: 3.4 m/s`, burst fire).
  *   - `heavy_trooper`: Dark charcoal/pauldrons, repeating blaster
  *     (`HP: 130`, `walkSpeed: 2.6 m/s`, rapid suppressive fire).
  *   - `jet_trooper`: Red/white winged pack, uses vertical hover hops
- *     (`HP: 80`, engages Mando on rooftops!).
- *   - `imperial_officer`: Dark olive/black armor + cape + Death Trooper escorts
+ *     (`HP: 80`, engages Hunter on rooftops!).
+ *   - `commander`: Dark olive/black armor + cape + Enforcer escorts
  *     (`HP: 240`, boss bar on HUD).
  *
  * - AI State Machine (`patrol` -> `alert` -> `advance` -> `strafe_cover` -> `fire` -> `defeated`):
  *   - Telegraphs shots (`0.35s` muzzle charge glow) so the player can dodge
  *     or jetpack out of the line of fire.
- *   - Respects `NevarroTown` building AABB/cylinder collision so enemies
+ *   - Respects `DustportTown` building AABB/cylinder collision so enemies
  *     navigate streets cleanly without walking through walls.
  *
  * Strict Invariants:
  * - Pure procedural code (100% NullEngine-safe, zero DOM/canvas/GLB dependencies)
  * - TypeScript strict compliance (verbatimModuleSyntax, import type, noUncheckedIndexedAccess)
- * - Coordinate mapping follows MandoPhysics: `(x, y)` horizontal plane, `z` vertical;
+ * - Coordinate mapping follows HunterPhysics: `(x, y)` horizontal plane, `z` vertical;
  *   Babylon uses Y-up `(x, z, y)`.
  */
 
@@ -37,20 +37,20 @@ import { Color3 } from '@babylonjs/core/Maths/math.color.js';
 import { MeshBuilder } from '@babylonjs/core/Meshes/meshBuilder.js';
 
 import {
-  MANDO_GRAVITY,
+  HUNTER_GRAVITY,
   resolveStructureWallCollisions,
   evaluateSurfaceSample,
   wrapRadians,
-  type MandoStructureCollider,
+  type HunterStructureCollider,
   type SurfaceQuery,
-} from '../MandoPhysics.ts';
+} from '../HunterPhysics.ts';
 
 import {
   intersectSegmentStructures,
   segmentPointDistance,
-  applyDamageToMando,
-  type MandoTarget,
-  type MandoCombatState,
+  applyDamageToHunter,
+  type HunterTarget,
+  type HunterCombatState,
   type DamageResult,
 } from './BlasterCombat.ts';
 
@@ -58,10 +58,10 @@ import {
 // CONSTANTS (Spec 42 §3 Phase 2)
 // ============================================================================
 
-/** Stormtrooper base hit-points (Spec 42 §3 Phase 2). */
-export const STORMTROOPER_HP = 60;
-/** Stormtrooper walk speed (m/s) (Spec 42 §3 Phase 2). */
-export const STORMTROOPER_WALK_SPEED = 3.4;
+/** Outpost Trooper base hit-points (Spec 42 §3 Phase 2). */
+export const OUTPOST_TROOPER_HP = 60;
+/** Outpost Trooper walk speed (m/s) (Spec 42 §3 Phase 2). */
+export const OUTPOST_TROOPER_WALK_SPEED = 3.4;
 
 /** Heavy Trooper base hit-points (Spec 42 §3 Phase 2). */
 export const HEAVY_TROOPER_HP = 130;
@@ -77,10 +77,10 @@ export const JET_TROOPER_HOP_VZ = 11.2;
 /** Jet Trooper vertical hover cooldown between rooftop hops (seconds). */
 export const JET_TROOPER_HOP_COOLDOWN_S = 2.4;
 
-/** Imperial Officer boss hit-points (Spec 42 §3 Phase 2). */
-export const IMPERIAL_OFFICER_HP = 240;
-/** Imperial Officer walk speed (m/s). */
-export const IMPERIAL_OFFICER_WALK_SPEED = 3.0;
+/** Commander boss hit-points (Spec 42 §3 Phase 2). */
+export const COMMANDER_HP = 240;
+/** Commander walk speed (m/s). */
+export const COMMANDER_WALK_SPEED = 3.0;
 
 /** Muzzle charge telegraph duration before firing (seconds) (Spec 42 §3 Phase 2). */
 export const MUZZLE_TELEGRAPH_DURATION_S = 0.35;
@@ -100,19 +100,19 @@ export const ENEMY_ENGAGE_RANGE_M = 20.0;
 /** Default enemy horizontal collision radius against town walls (meters). */
 export const ENEMY_COLLISION_RADIUS_M = 0.45;
 
-/** Default enemy hitbox sphere radius for player blaster & Whistling Birds (meters). */
+/** Default enemy hitbox sphere radius for player blaster & Micro-Missile Salvo (meters). */
 export const ENEMY_HIT_RADIUS_M = 0.65;
 
 // ============================================================================
 // TYPES & ARCHETYPE SPECS
 // ============================================================================
 
-/** The four Imperial & Guild hostile archetypes defined in Spec 42 §3 Phase 2. */
+/** The four Syndicate & Syndicate hostile archetypes defined in Spec 42 §3 Phase 2. */
 export type EnemyArchetype =
-  | 'stormtrooper'
+  | 'outpost_trooper'
   | 'heavy_trooper'
   | 'jet_trooper'
-  | 'imperial_officer';
+  | 'commander';
 
 /** The six AI state machine states defined in Spec 42 §3 Phase 2. */
 export type EnemyAIState =
@@ -148,11 +148,11 @@ export interface EnemyArchetypeSpec {
 
 /** Canonical archetype parameter table (Spec 42 §3 Phase 2). */
 export const ENEMY_ARCHETYPE_SPECS: Readonly<Record<EnemyArchetype, EnemyArchetypeSpec>> = {
-  stormtrooper: {
-    archetype: 'stormtrooper',
-    displayName: 'Remnant Stormtrooper',
-    maxHealth: STORMTROOPER_HP,
-    walkSpeed: STORMTROOPER_WALK_SPEED,
+  outpost_trooper: {
+    archetype: 'outpost_trooper',
+    displayName: 'Remnant Outpost Trooper',
+    maxHealth: OUTPOST_TROOPER_HP,
+    walkSpeed: OUTPOST_TROOPER_WALK_SPEED,
     hitRadius: ENEMY_HIT_RADIUS_M,
     collisionRadius: ENEMY_COLLISION_RADIUS_M,
     boltDamage: 12,
@@ -168,7 +168,7 @@ export const ENEMY_ARCHETYPE_SPECS: Readonly<Record<EnemyArchetype, EnemyArchety
   },
   heavy_trooper: {
     archetype: 'heavy_trooper',
-    displayName: 'Imperial Heavy Trooper',
+    displayName: 'Heavy Gunner',
     maxHealth: HEAVY_TROOPER_HP,
     walkSpeed: HEAVY_TROOPER_WALK_SPEED,
     hitRadius: 0.75,
@@ -186,7 +186,7 @@ export const ENEMY_ARCHETYPE_SPECS: Readonly<Record<EnemyArchetype, EnemyArchety
   },
   jet_trooper: {
     archetype: 'jet_trooper',
-    displayName: 'Imperial Jet Trooper',
+    displayName: 'Syndicate Jet Trooper',
     maxHealth: JET_TROOPER_HP,
     walkSpeed: JET_TROOPER_WALK_SPEED,
     hitRadius: ENEMY_HIT_RADIUS_M,
@@ -202,11 +202,11 @@ export const ENEMY_ARCHETYPE_SPECS: Readonly<Record<EnemyArchetype, EnemyArchety
     hasBossBar: false,
     escortCount: 0,
   },
-  imperial_officer: {
-    archetype: 'imperial_officer',
-    displayName: 'Imperial Remnant Commander',
-    maxHealth: IMPERIAL_OFFICER_HP,
-    walkSpeed: IMPERIAL_OFFICER_WALK_SPEED,
+  commander: {
+    archetype: 'commander',
+    displayName: 'Syndicate Commander',
+    maxHealth: COMMANDER_HP,
+    walkSpeed: COMMANDER_WALK_SPEED,
     hitRadius: 0.72,
     collisionRadius: 0.48,
     boltDamage: 18,
@@ -227,7 +227,7 @@ export function getEnemyArchetypeSpec(archetype: EnemyArchetype): EnemyArchetype
   return ENEMY_ARCHETYPE_SPECS[archetype];
 }
 
-/** An enemy blaster bolt in flight toward Mando. */
+/** An enemy blaster bolt in flight toward Hunter. */
 export interface EnemyBlasterBolt {
   id: number;
   shooterId: string;
@@ -241,9 +241,9 @@ export interface EnemyBlasterBolt {
   damage: number;
 }
 
-/** Impact event produced when an enemy blaster bolt hits a wall or Mando. */
+/** Impact event produced when an enemy blaster bolt hits a wall or Hunter. */
 export interface EnemyBoltImpact {
-  kind: 'wall' | 'mando';
+  kind: 'wall' | 'hunter';
   x: number;
   y: number;
   z: number;
@@ -253,11 +253,11 @@ export interface EnemyBoltImpact {
 }
 
 /**
- * Live state for a single hostile NPC in Nevarro Town.
- * Implements `MandoTarget` so `BlasterCombat.stepBlasterBolts` and
- * `launchWhistlingBirds` can target and damage it directly.
+ * Live state for a single hostile NPC in Dustport Town.
+ * Implements `HunterTarget` so `BlasterCombat.stepBlasterBolts` and
+ * `launchMicroMissileSalvo` can target and damage it directly.
  */
-export interface NevarroEnemyState extends MandoTarget {
+export interface DustportEnemyState extends HunterTarget {
   id: string;
   archetype: EnemyArchetype;
   displayName: string;
@@ -312,10 +312,10 @@ export interface NevarroEnemyState extends MandoTarget {
   standingOnStructureId: string | null;
   /** Accumulated walking stride phase in `[0, 2π)`. */
   stridePhase: number;
-  /** True if this enemy displays a boss bar on the HUD (`imperial_officer`). */
+  /** True if this enemy displays a boss bar on the HUD (`commander`). */
   hasBossBar: boolean;
-  /** True if this trooper is an elite Death Trooper escort for an Imperial Officer. */
-  isDeathTrooperEscort: boolean;
+  /** True if this trooper is an elite Enforcer escort for an Commander. */
+  isEnforcerEscort: boolean;
   /** Optional parent officer ID if this unit is an escort. */
   escortLeaderId: string | null;
 }
@@ -330,7 +330,7 @@ export interface SpawnEnemyOptions {
   heading?: number;
   patrolRadius?: number;
   strafeSign?: 1 | -1;
-  isDeathTrooperEscort?: boolean;
+  isEnforcerEscort?: boolean;
   escortLeaderId?: string | null;
   aiState?: EnemyAIState;
 }
@@ -340,12 +340,12 @@ export interface SpawnEnemyOptions {
 // ============================================================================
 
 /**
- * Create a fresh `NevarroEnemyState` for the given archetype and position.
+ * Create a fresh `DustportEnemyState` for the given archetype and position.
  */
-export function createEnemyState(options: SpawnEnemyOptions): NevarroEnemyState {
+export function createEnemyState(options: SpawnEnemyOptions): DustportEnemyState {
   const spec = getEnemyArchetypeSpec(options.archetype);
-  const isEscort = Boolean(options.isDeathTrooperEscort);
-  const displayName = isEscort ? 'Death Trooper Escort' : spec.displayName;
+  const isEscort = Boolean(options.isEnforcerEscort);
+  const displayName = isEscort ? 'Enforcer Escort' : spec.displayName;
 
   return {
     id: options.id,
@@ -384,43 +384,43 @@ export function createEnemyState(options: SpawnEnemyOptions): NevarroEnemyState 
     standingOnStructureId: null,
     stridePhase: 0,
     hasBossBar: spec.hasBossBar,
-    isDeathTrooperEscort: isEscort,
+    isEnforcerEscort: isEscort,
     escortLeaderId: options.escortLeaderId ?? null,
   };
 }
 
 /**
- * Spawn an Imperial Officer together with their Death Trooper escorts
- * (Spec 42 §3 Phase 2: `imperial_officer`: Dark olive/black armor + cape +
- * Death Trooper escorts, `HP: 240`, boss bar on HUD).
+ * Spawn an Commander together with their Enforcer escorts
+ * (Spec 42 §3 Phase 2: `commander`: Dark olive/black armor + cape +
+ * Enforcer escorts, `HP: 240`, boss bar on HUD).
  */
-export function createImperialOfficerSquad(
+export function createCommanderSquad(
   officerId: string,
   x: number,
   y: number,
   z: number = 0,
   escortCount: number = 2,
-): NevarroEnemyState[] {
+): DustportEnemyState[] {
   const officer = createEnemyState({
     id: officerId,
-    archetype: 'imperial_officer',
+    archetype: 'commander',
     x,
     y,
     z,
   });
 
-  const squad: NevarroEnemyState[] = [officer];
+  const squad: DustportEnemyState[] = [officer];
   for (let i = 0; i < escortCount; i++) {
     const side = i % 2 === 0 ? -1 : 1;
     const rank = Math.floor(i / 2) + 1;
     const escort = createEnemyState({
-      id: `${officerId}-deathtrooper-${i + 1}`,
+      id: `${officerId}-enforcer-${i + 1}`,
       archetype: 'heavy_trooper',
       x: x + side * 2.2 * rank,
       y: y - 1.5 * rank,
       z,
       strafeSign: side as 1 | -1,
-      isDeathTrooperEscort: true,
+      isEnforcerEscort: true,
       escortLeaderId: officerId,
     });
     squad.push(escort);
@@ -439,7 +439,7 @@ function clamp(v: number, min: number, max: number): number {
 /**
  * Compute a wall-avoidant steering vector from `(x, y, z)` toward `(targetX, targetY)`.
  * Probes straight ahead and ±45° / ±90° whiskers against `colliders` so enemies
- * cleanly navigate around Nevarro buildings instead of getting stuck against walls.
+ * cleanly navigate around Dustport buildings instead of getting stuck against walls.
  */
 export function computeStreetSteeringDirection(
   x: number,
@@ -447,7 +447,7 @@ export function computeStreetSteeringDirection(
   z: number,
   targetX: number,
   targetY: number,
-  colliders: readonly MandoStructureCollider[] | undefined,
+  colliders: readonly HunterStructureCollider[] | undefined,
   probeDistance: number = 2.6,
 ): { dirX: number; dirY: number } {
   const dx = targetX - x;
@@ -489,12 +489,12 @@ export function computeStreetSteeringDirection(
 }
 
 /**
- * Check whether an enemy has an unobstructed line of sight to Mando.
+ * Check whether an enemy has an unobstructed line of sight to Hunter.
  */
 export function hasLineOfSightToPlayer(
-  enemy: NevarroEnemyState,
+  enemy: DustportEnemyState,
   playerPos: { x: number; y: number; z: number },
-  colliders: readonly MandoStructureCollider[] | undefined,
+  colliders: readonly HunterStructureCollider[] | undefined,
 ): boolean {
   const hit = intersectSegmentStructures(
     enemy.x,
@@ -516,10 +516,10 @@ export function hasLineOfSightToPlayer(
  *   `patrol` -> `alert` -> `advance` -> `strafe_cover` -> `fire` -> `defeated`
  */
 export function stepEnemyAI(
-  enemy: NevarroEnemyState,
+  enemy: DustportEnemyState,
   playerPos: { x: number; y: number; z: number },
   dt: number,
-  colliders: readonly MandoStructureCollider[] | undefined,
+  colliders: readonly HunterStructureCollider[] | undefined,
   surfaceQuery?: SurfaceQuery,
   nextBoltId: number = 1,
 ): { spawnedBolts: EnemyBlasterBolt[]; nextBoltId: number } {
@@ -593,7 +593,7 @@ export function stepEnemyAI(
     }
 
     case 'alert': {
-      // Face Mando and ready weapon before advancing
+      // Face Hunter and ready weapon before advancing
       enemy.isTelegraphing = false;
       enemy.muzzleChargeGlow = 0;
       desiredHeading = angleToPlayer;
@@ -622,7 +622,7 @@ export function stepEnemyAI(
       wishVy = steer.dirY * enemy.walkSpeed;
       desiredHeading = angleToPlayer;
 
-      // Jet Trooper vertical hover hop to engage Mando on rooftops!
+      // Jet Trooper vertical hover hop to engage Hunter on rooftops!
       if (
         spec.canJetHop &&
         enemy.isGrounded &&
@@ -654,7 +654,7 @@ export function stepEnemyAI(
         enemy.strafeFlipTimer = 1.5 + (enemy.archetype === 'jet_trooper' ? 0.4 : 0.2);
       }
 
-      // Strafe perpendicular to Mando while maintaining engagement distance
+      // Strafe perpendicular to Hunter while maintaining engagement distance
       const perpAngle = angleToPlayer + enemy.strafeSign * (Math.PI / 2);
       let radialBias = 0;
       if (horizDistToPlayer < spec.engageRangeM * 0.55) {
@@ -682,7 +682,7 @@ export function stepEnemyAI(
       wishVx = steer.dirX * strafeSpeed;
       wishVy = steer.dirY * strafeSpeed;
 
-      // Jet Trooper rooftop hop while strafing if Mando is elevated on a roof
+      // Jet Trooper rooftop hop while strafing if Hunter is elevated on a roof
       if (
         spec.canJetHop &&
         enemy.isGrounded &&
@@ -695,7 +695,7 @@ export function stepEnemyAI(
         enemy.jetHopCooldownTimer = JET_TROOPER_HOP_COOLDOWN_S;
       }
 
-      // If Mando runs far out of engagement range, chase after him
+      // If Hunter runs far out of engagement range, chase after him
       if (horizDistToPlayer > spec.engageRangeM * 1.35) {
         enemy.aiState = 'advance';
         enemy.stateTimer = 0;
@@ -787,7 +787,7 @@ export function stepEnemyAI(
   if (!enemy.isGrounded) {
     // Jet troopers descend gently on winged pack thrusters during hover hop
     const gravityScale = spec.canJetHop && enemy.vz < 0 ? 0.45 : 1.0;
-    enemy.vz -= MANDO_GRAVITY * gravityScale * stepDt;
+    enemy.vz -= HUNTER_GRAVITY * gravityScale * stepDt;
   }
 
   const prevZ = enemy.z;
@@ -795,7 +795,7 @@ export function stepEnemyAI(
   let nextY = enemy.y + enemy.vy * stepDt;
   const nextZ = enemy.z + enemy.vz * stepDt;
 
-  // 4. Resolve NevarroTown structure AABB/cylinder wall collisions
+  // 4. Resolve DustportTown structure AABB/cylinder wall collisions
   const wallRes = resolveStructureWallCollisions(
     nextX,
     nextY,
@@ -818,7 +818,7 @@ export function stepEnemyAI(
   enemy.x = nextX;
   enemy.y = nextY;
 
-  // 5. Evaluate floor / walkable rooftop landing (Jet Troopers can land on Cantina / Guild Hall roofs!)
+  // 5. Evaluate floor / walkable rooftop landing (Jet Troopers can land on Saloon / Syndicate Hall roofs!)
   const effectiveSurface: SurfaceQuery | undefined =
     surfaceQuery ?? (colliders ? { colliders } : undefined);
   const surf = evaluateSurfaceSample(
@@ -855,7 +855,7 @@ export function stepEnemyAI(
  * Spawn a single enemy blaster bolt from `enemy`'s weapon muzzle aimed toward `targetPos`.
  */
 export function spawnEnemyBoltTowards(
-  enemy: NevarroEnemyState,
+  enemy: DustportEnemyState,
   targetPos: { x: number; y: number; z: number },
   boltId: number,
 ): EnemyBlasterBolt {
@@ -886,22 +886,22 @@ export function spawnEnemyBoltTowards(
 
 /**
  * Step all enemy blaster bolts in flight. Checks wall collisions against
- * `NevarroTown` colliders and sphere-hitbox collision against Mando
- * (routing hits through `applyDamageToMando` so Beskar shield deflects first).
+ * `DustportTown` colliders and sphere-hitbox collision against Hunter
+ * (routing hits through `applyDamageToHunter` so Titanium shield deflects first).
  */
 export function stepEnemyBlasterBolts(
   bolts: readonly EnemyBlasterBolt[],
   dt: number,
-  colliders: readonly MandoStructureCollider[] | undefined,
-  mandoPos: { x: number; y: number; z: number },
-  mandoCombat: MandoCombatState,
+  colliders: readonly HunterStructureCollider[] | undefined,
+  hunterPos: { x: number; y: number; z: number },
+  hunterCombat: HunterCombatState,
   now: number,
-  mandoHitRadius: number = 0.6,
+  hunterHitRadius: number = 0.6,
 ): { bolts: EnemyBlasterBolt[]; impacts: EnemyBoltImpact[] } {
   const survivors: EnemyBlasterBolt[] = [];
   const impacts: EnemyBoltImpact[] = [];
 
-  const mandoCenterZ = mandoPos.z + 0.95;
+  const hunterCenterZ = hunterPos.z + 0.95;
 
   for (let i = 0; i < bolts.length; i++) {
     const bolt = bolts[i];
@@ -921,36 +921,36 @@ export function stepEnemyBlasterBolts(
       colliders,
     );
 
-    const distToMando = segmentPointDistance(
+    const distToHunter = segmentPointDistance(
       bolt.x,
       bolt.y,
       bolt.z,
       nx,
       ny,
       nz,
-      mandoPos.x,
-      mandoPos.y,
-      mandoCenterZ,
+      hunterPos.x,
+      hunterPos.y,
+      hunterCenterZ,
     );
 
     const segLen = Math.hypot(nx - bolt.x, ny - bolt.y, nz - bolt.z) || 1;
-    const mandoT = clamp(
+    const hunterT = clamp(
       Math.hypot(
-        mandoPos.x - bolt.x,
-        mandoPos.y - bolt.y,
-        mandoCenterZ - bolt.z,
+        hunterPos.x - bolt.x,
+        hunterPos.y - bolt.y,
+        hunterCenterZ - bolt.z,
       ) / segLen,
       0,
       1,
     );
 
-    if (distToMando <= mandoHitRadius && (!wallHit || mandoT <= wallHit.t)) {
-      const dmgRes = applyDamageToMando(mandoCombat, bolt.damage, now);
+    if (distToHunter <= hunterHitRadius && (!wallHit || hunterT <= wallHit.t)) {
+      const dmgRes = applyDamageToHunter(hunterCombat, bolt.damage, now);
       impacts.push({
-        kind: 'mando',
-        x: mandoPos.x,
-        y: mandoPos.y,
-        z: mandoCenterZ,
+        kind: 'hunter',
+        x: hunterPos.x,
+        y: hunterPos.y,
+        z: hunterCenterZ,
         shooterId: bolt.shooterId,
         damageResult: dmgRes,
       });
@@ -980,16 +980,16 @@ export function stepEnemyBlasterBolts(
 // ============================================================================
 
 /**
- * Procedural Babylon.js mesh rig for a Nevarro enemy archetype:
- * - `stormtrooper`: White plastoid armor, black visor/joints, E-11 blaster
- * - `heavy_trooper`: Dark charcoal/pauldrons, repeating blaster (or Death Trooper escort)
+ * Procedural Babylon.js mesh rig for a Dustport enemy archetype:
+ * - `outpost_trooper`: White plastoid armor, black visor/joints, E-11 blaster
+ * - `heavy_trooper`: Dark charcoal/pauldrons, repeating blaster (or Enforcer escort)
  * - `jet_trooper`: Red/white winged pack with twin thruster nozzles
- * - `imperial_officer`: Dark olive/black armor + command cape + blaster
+ * - `commander`: Dark olive/black armor + command cape + blaster
  *
  * Includes a dedicated `muzzleGlow` sphere at the weapon tip that illuminates
  * during the `0.35s` telegraph window before firing.
  */
-export class NevarroEnemyAvatar {
+export class DustportEnemyAvatar {
   public readonly id: string;
   public readonly archetype: EnemyArchetype;
   public readonly root: TransformNode;
@@ -1002,7 +1002,7 @@ export class NevarroEnemyAvatar {
     scene: Scene,
     id: string,
     archetype: EnemyArchetype,
-    isDeathTrooperEscort: boolean = false,
+    isEnforcerEscort: boolean = false,
   ) {
     this.id = id;
     this.archetype = archetype;
@@ -1026,7 +1026,7 @@ export class NevarroEnemyAvatar {
     muzzleMat.diffuseColor = new Color3(1.0, 0.25, 0.1);
     muzzleMat.emissiveColor = new Color3(1.0, 0.3, 0.1);
 
-    if (archetype === 'stormtrooper') {
+    if (archetype === 'outpost_trooper') {
       // White plastoid armor, black visor/joints
       primaryMat.albedoColor = new Color3(0.92, 0.93, 0.95);
       primaryMat.metallic = 0.15;
@@ -1034,8 +1034,8 @@ export class NevarroEnemyAvatar {
       secondaryMat.diffuseColor = new Color3(0.1, 0.1, 0.12);
       visorMat.diffuseColor = new Color3(0.04, 0.05, 0.06);
     } else if (archetype === 'heavy_trooper') {
-      if (isDeathTrooperEscort) {
-        // Gleaming obsidian Death Trooper armor + green visor lens
+      if (isEnforcerEscort) {
+        // Gleaming obsidian Enforcer armor + green visor lens
         primaryMat.albedoColor = new Color3(0.08, 0.09, 0.11);
         primaryMat.metallic = 0.55;
         primaryMat.roughness = 0.2;
@@ -1058,7 +1058,7 @@ export class NevarroEnemyAvatar {
       secondaryMat.diffuseColor = new Color3(0.78, 0.14, 0.12); // crimson markings & wings
       visorMat.diffuseColor = new Color3(0.05, 0.05, 0.07);
     } else {
-      // imperial_officer: Dark olive/black armor + cape
+      // commander: Dark olive/black armor + cape
       primaryMat.albedoColor = new Color3(0.19, 0.23, 0.18); // dark olive
       primaryMat.metallic = 0.35;
       primaryMat.roughness = 0.38;
@@ -1098,7 +1098,7 @@ export class NevarroEnemyAvatar {
     helmet.position.set(0, 1.52, 0);
     helmet.parent = this.root;
     helmet.material =
-      archetype === 'imperial_officer' ? secondaryMat : primaryMat;
+      archetype === 'commander' ? secondaryMat : primaryMat;
     this.parts.helmet = helmet;
 
     const visor = MeshBuilder.CreateBox(
@@ -1114,7 +1114,7 @@ export class NevarroEnemyAvatar {
     // Pauldrons (Heavy Trooper, Officer, or Jet Trooper)
     if (
       archetype === 'heavy_trooper' ||
-      archetype === 'imperial_officer' ||
+      archetype === 'commander' ||
       archetype === 'jet_trooper'
     ) {
       const pauldronL = MeshBuilder.CreateCylinder(
@@ -1174,7 +1174,7 @@ export class NevarroEnemyAvatar {
       this.parts.wingRight = wingRight;
     }
 
-    if (archetype === 'imperial_officer') {
+    if (archetype === 'commander') {
       // Command cape
       const cape = MeshBuilder.CreateBox(
         `cape_${id}`,
@@ -1257,10 +1257,10 @@ export class NevarroEnemyAvatar {
   }
 
   /**
-   * Synchronize Babylon transform hierarchy with `NevarroEnemyState`.
+   * Synchronize Babylon transform hierarchy with `DustportEnemyState`.
    * Coordinate mapping: physics `(x, y, z)` -> Babylon `(x, z, y)`.
    */
-  public update(state: NevarroEnemyState): void {
+  public update(state: DustportEnemyState): void {
     this.root.position.set(state.x, state.z, state.y);
     this.root.rotation.y = state.heading;
 
@@ -1306,25 +1306,25 @@ export class NevarroEnemyAvatar {
 }
 
 // ============================================================================
-// NEVARRO ENEMY MANAGER (Wave & Roster Coordinator)
+// DUSTPORT ENEMY MANAGER (Wave & Roster Coordinator)
 // ============================================================================
 
 /**
  * High-level hostile manager that coordinates enemy states, optional Babylon
  * NullEngine/WebGL avatars, AI state transitions, and enemy blaster projectiles.
  */
-export class NevarroEnemyManager {
+export class DustportEnemyManager {
   private readonly _scene: Scene | null;
-  private readonly _colliders: readonly MandoStructureCollider[];
+  private readonly _colliders: readonly HunterStructureCollider[];
   private readonly _surfaceQuery: SurfaceQuery | undefined;
-  private readonly _enemies: NevarroEnemyState[] = [];
-  private readonly _avatars: Map<string, NevarroEnemyAvatar> = new Map();
+  private readonly _enemies: DustportEnemyState[] = [];
+  private readonly _avatars: Map<string, DustportEnemyAvatar> = new Map();
   private _bolts: EnemyBlasterBolt[] = [];
   private _nextBoltId = 1;
 
   constructor(options: {
     scene?: Scene | null;
-    colliders?: readonly MandoStructureCollider[];
+    colliders?: readonly HunterStructureCollider[];
     surfaceQuery?: SurfaceQuery;
   } = {}) {
     this._scene = options.scene ?? null;
@@ -1335,7 +1335,7 @@ export class NevarroEnemyManager {
   }
 
   /** Spawn a single enemy archetype into the world (and build its procedural mesh if scene is attached). */
-  public spawnEnemy(options: SpawnEnemyOptions): NevarroEnemyState {
+  public spawnEnemy(options: SpawnEnemyOptions): DustportEnemyState {
     const state = createEnemyState(options);
     const surf = evaluateSurfaceSample(
       state.x,
@@ -1350,11 +1350,11 @@ export class NevarroEnemyManager {
 
     this._enemies.push(state);
     if (this._scene) {
-      const avatar = new NevarroEnemyAvatar(
+      const avatar = new DustportEnemyAvatar(
         this._scene,
         state.id,
         state.archetype,
-        state.isDeathTrooperEscort,
+        state.isEnforcerEscort,
       );
       avatar.update(state);
       this._avatars.set(state.id, avatar);
@@ -1362,16 +1362,16 @@ export class NevarroEnemyManager {
     return state;
   }
 
-  /** Spawn an Imperial Officer boss along with their Death Trooper escorts. */
+  /** Spawn an Commander boss along with their Enforcer escorts. */
   public spawnOfficerWithEscorts(
     officerId: string,
     x: number,
     y: number,
     z?: number,
     escortCount: number = 2,
-  ): NevarroEnemyState[] {
-    const rawSquad = createImperialOfficerSquad(officerId, x, y, z ?? 0, escortCount);
-    const spawned: NevarroEnemyState[] = [];
+  ): DustportEnemyState[] {
+    const rawSquad = createCommanderSquad(officerId, x, y, z ?? 0, escortCount);
+    const spawned: DustportEnemyState[] = [];
     for (const member of rawSquad) {
       const s = this.spawnEnemy({
         id: member.id,
@@ -1380,7 +1380,7 @@ export class NevarroEnemyManager {
         y: member.y,
         z: z,
         strafeSign: member.strafeSign,
-        isDeathTrooperEscort: member.isDeathTrooperEscort,
+        isEnforcerEscort: member.isEnforcerEscort,
         escortLeaderId: member.escortLeaderId,
       });
       spawned.push(s);
@@ -1389,17 +1389,17 @@ export class NevarroEnemyManager {
   }
 
   /** Get all enemy states (living and defeated). */
-  public getEnemies(): readonly NevarroEnemyState[] {
+  public getEnemies(): readonly DustportEnemyState[] {
     return this._enemies;
   }
 
-  /** Get all living enemies (compatible with `MandoTarget[]` for `BlasterCombat`). */
-  public getLivingEnemies(): NevarroEnemyState[] {
+  /** Get all living enemies (compatible with `HunterTarget[]` for `BlasterCombat`). */
+  public getLivingEnemies(): DustportEnemyState[] {
     return this._enemies.filter((e) => e.alive && e.health > 0);
   }
 
-  /** Get the active boss (`imperial_officer`) for HUD boss bar display, or null if none alive. */
-  public getActiveBoss(): NevarroEnemyState | null {
+  /** Get the active boss (`commander`) for HUD boss bar display, or null if none alive. */
+  public getActiveBoss(): DustportEnemyState | null {
     for (let i = 0; i < this._enemies.length; i++) {
       const e = this._enemies[i];
       if (e && e.alive && e.hasBossBar) {
@@ -1415,7 +1415,7 @@ export class NevarroEnemyManager {
   }
 
   /** Look up a procedural avatar mesh rig by enemy id. */
-  public getAvatar(id: string): NevarroEnemyAvatar | undefined {
+  public getAvatar(id: string): DustportEnemyAvatar | undefined {
     return this._avatars.get(id);
   }
 
@@ -1425,7 +1425,7 @@ export class NevarroEnemyManager {
   public update(
     dt: number,
     playerPos: { x: number; y: number; z: number },
-    mandoCombat: MandoCombatState,
+    hunterCombat: HunterCombatState,
     now: number,
   ): { spawnedBolts: EnemyBlasterBolt[]; impacts: EnemyBoltImpact[] } {
     const frameSpawned: EnemyBlasterBolt[] = [];
@@ -1459,7 +1459,7 @@ export class NevarroEnemyManager {
       dt,
       this._colliders,
       playerPos,
-      mandoCombat,
+      hunterCombat,
       now,
     );
     this._bolts = boltStep.bolts;
@@ -1486,22 +1486,22 @@ export class NevarroEnemyManager {
 // ============================================================================
 
 /** Verify all Phase 2 enemy archetype constants match Spec 42 §3 Phase 2. */
-export function verifyNevarroEnemyConstants(): boolean {
+export function verifyDustportEnemyConstants(): boolean {
   return (
-    STORMTROOPER_HP === 60 &&
-    STORMTROOPER_WALK_SPEED === 3.4 &&
+    OUTPOST_TROOPER_HP === 60 &&
+    OUTPOST_TROOPER_WALK_SPEED === 3.4 &&
     HEAVY_TROOPER_HP === 130 &&
     HEAVY_TROOPER_WALK_SPEED === 2.6 &&
     JET_TROOPER_HP === 80 &&
-    IMPERIAL_OFFICER_HP === 240 &&
+    COMMANDER_HP === 240 &&
     MUZZLE_TELEGRAPH_DURATION_S === 0.35 &&
-    ENEMY_ARCHETYPE_SPECS.stormtrooper.maxHealth === 60 &&
-    ENEMY_ARCHETYPE_SPECS.stormtrooper.walkSpeed === 3.4 &&
+    ENEMY_ARCHETYPE_SPECS.outpost_trooper.maxHealth === 60 &&
+    ENEMY_ARCHETYPE_SPECS.outpost_trooper.walkSpeed === 3.4 &&
     ENEMY_ARCHETYPE_SPECS.heavy_trooper.maxHealth === 130 &&
     ENEMY_ARCHETYPE_SPECS.heavy_trooper.walkSpeed === 2.6 &&
     ENEMY_ARCHETYPE_SPECS.jet_trooper.maxHealth === 80 &&
     ENEMY_ARCHETYPE_SPECS.jet_trooper.canJetHop === true &&
-    ENEMY_ARCHETYPE_SPECS.imperial_officer.maxHealth === 240 &&
-    ENEMY_ARCHETYPE_SPECS.imperial_officer.hasBossBar === true
+    ENEMY_ARCHETYPE_SPECS.commander.maxHealth === 240 &&
+    ENEMY_ARCHETYPE_SPECS.commander.hasBossBar === true
   );
 }

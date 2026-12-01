@@ -1,14 +1,14 @@
 /**
- * Mandalorian: Nevarro Frontier — Phase 1 Verification Suite (Spec 40 §3.1 & §4.1)
+ * Frontier Bounty: Dustport — Phase 1 Verification Suite (Spec 40 §3.1 & §4.1)
  *
  * Verifies:
- * 1. Exact Spec 40 §3.1 constants (`MANDO_GRAVITY = 9.81`, `WALK_SPEED = 4.5`, `SPRINT_SPEED = 7.8`,
+ * 1. Exact Spec 40 §3.1 constants (`HUNTER_GRAVITY = 9.81`, `WALK_SPEED = 4.5`, `SPRINT_SPEED = 7.8`,
  *    `JETPACK_THRUST = 18.5`, `JETPACK_AIR_ACCEL = 14.0`, `JETPACK_MAX_SPEED_XY = 13.5`,
  *    `JETPACK_MAX_CLIMB_VZ = 9.0`, `JETPACK_FUEL_MAX = 100.0`, `JETPACK_BURN_RATE = 22.0`,
  *    `JETPACK_RECHARGE_RATE = 35.0`, `JETPACK_MAX_ALTITUDE_M = 65.0`).
  * 2. Terrestrial 9.81 m/s² gravity & Zero Lunar Bounding (grounded walk/sprint keeps z clamped
  *    to surfaceZ with zero Steelpush/hurry leaps).
- * 3. Z-6 Jetpack ignition, +8.69 m/s² net climb, air steering, fuel burn, 0.35s cooldown,
+ * 3. Twin-Nozzle Rocket Pack ignition, +8.69 m/s² net climb, air steering, fuel burn, 0.35s cooldown,
  *    and grounded fuel recharge.
  * 4. Soft altitude ceiling damper at 65.0m above local terrain.
  * 5. Building AABB & cylinder wall horizontal push-out collision AND walkable rooftop landing.
@@ -19,10 +19,10 @@ import { NullEngine } from '@babylonjs/core/Engines/nullEngine';
 import { Scene } from '@babylonjs/core/scene';
 import { LunarWorldGenerator } from '@lunar/world/LunarWorldGenerator.ts';
 import {
-  MandoPhysics,
-  stepMandoPhysics,
-  createInitialMandoState,
-  MANDO_GRAVITY,
+  HunterPhysics,
+  stepHunterPhysics,
+  createInitialHunterState,
+  HUNTER_GRAVITY,
   WALK_SPEED,
   SPRINT_SPEED,
   JETPACK_THRUST,
@@ -34,8 +34,8 @@ import {
   JETPACK_RECHARGE_RATE,
   JETPACK_RECHARGE_COOLDOWN_S,
   JETPACK_MAX_ALTITUDE_M,
-  type MandoStructureCollider,
-} from '../src/MandoPhysics.ts';
+  type HunterStructureCollider,
+} from '../src/HunterPhysics.ts';
 
 function assert(condition: unknown, message: string): void {
   if (!condition) {
@@ -43,14 +43,14 @@ function assert(condition: unknown, message: string): void {
   }
 }
 
-console.log('🧪 [Spec 40 Phase 1] Running Mandalorian Scaffold & MandoPhysics Verification...');
+console.log('🧪 [Spec 40 Phase 1] Running Bounty Hunter Scaffold & HunterPhysics Verification...');
 
 // ============================================================================
 // TEST 1: Spec 40 §3.1 Physics Constants
 // ============================================================================
 console.log('\n[TEST 1] Spec 40 §3.1 Physics Constants');
 {
-  assert(MANDO_GRAVITY === 9.81, `Expected MANDO_GRAVITY = 9.81, got ${MANDO_GRAVITY}`);
+  assert(HUNTER_GRAVITY === 9.81, `Expected HUNTER_GRAVITY = 9.81, got ${HUNTER_GRAVITY}`);
   assert(WALK_SPEED === 4.5, `Expected WALK_SPEED = 4.5, got ${WALK_SPEED}`);
   assert(SPRINT_SPEED === 7.8, `Expected SPRINT_SPEED = 7.8, got ${SPRINT_SPEED}`);
   assert(JETPACK_THRUST === 18.5, `Expected JETPACK_THRUST = 18.5, got ${JETPACK_THRUST}`);
@@ -70,12 +70,12 @@ console.log('\n[TEST 1] Spec 40 §3.1 Physics Constants');
 // ============================================================================
 console.log('\n[TEST 2] 9.81 m/s² Terrestrial Freefall Gravity');
 {
-  const state = createInitialMandoState({ z: 20, isGrounded: false });
+  const state = createInitialHunterState({ z: 20, isGrounded: false });
   const dt = 1 / 60;
   for (let i = 0; i < 60; i++) {
-    stepMandoPhysics(state, {}, dt);
+    stepHunterPhysics(state, {}, dt);
   }
-  const expectedVz = -MANDO_GRAVITY * 1.0;
+  const expectedVz = -HUNTER_GRAVITY * 1.0;
   assert(
     Math.abs(state.vz - expectedVz) < 0.05,
     `Expected vz ≈ ${expectedVz.toFixed(2)} m/s after 1s freefall, got ${state.vz.toFixed(2)}`,
@@ -89,10 +89,10 @@ console.log('\n[TEST 2] 9.81 m/s² Terrestrial Freefall Gravity');
 // ============================================================================
 console.log('\n[TEST 3] Grounded Walk (4.5 m/s) & Sprint (7.8 m/s) — Zero Lunar Bounding');
 {
-  const walkState = createInitialMandoState();
+  const walkState = createInitialHunterState();
   const dt = 1 / 60;
   for (let i = 0; i < 90; i++) {
-    stepMandoPhysics(walkState, { forward: 1, sprint: false }, dt);
+    stepHunterPhysics(walkState, { forward: 1, sprint: false }, dt);
     assert(walkState.z === 0, `Walking must never bound off the ground (got z=${walkState.z})`);
     assert(walkState.vz === 0, `Walking must keep vz=0 (got vz=${walkState.vz})`);
     assert(walkState.isGrounded, 'Walking must remain grounded');
@@ -104,9 +104,9 @@ console.log('\n[TEST 3] Grounded Walk (4.5 m/s) & Sprint (7.8 m/s) — Zero Luna
   );
   assert(walkState.stridePhase > 0, 'Walking must advance stridePhase');
 
-  const sprintState = createInitialMandoState();
+  const sprintState = createInitialHunterState();
   for (let i = 0; i < 90; i++) {
-    stepMandoPhysics(sprintState, { forward: 1, sprint: true }, dt);
+    stepHunterPhysics(sprintState, { forward: 1, sprint: true }, dt);
     assert(sprintState.z === 0, `Sprinting must never lunar-bound off the ground (got z=${sprintState.z})`);
     assert(sprintState.vz === 0, `Sprinting must keep vz=0 (got vz=${sprintState.vz})`);
     assert(sprintState.isGrounded, 'Sprinting must remain grounded');
@@ -120,21 +120,21 @@ console.log('\n[TEST 3] Grounded Walk (4.5 m/s) & Sprint (7.8 m/s) — Zero Luna
 }
 
 // ============================================================================
-// TEST 4: Z-6 Jetpack Ignition, Climb, Air Steering, Fuel Burn & Ground Recharge
+// TEST 4: Twin-Nozzle Rocket Pack Ignition, Climb, Air Steering, Fuel Burn & Ground Recharge
 // ============================================================================
-console.log('\n[TEST 4] Z-6 Jetpack Climb, Air Steering, Fuel Burn & 0.35s Cooldown Recharge');
+console.log('\n[TEST 4] Twin-Nozzle Rocket Pack Climb, Air Steering, Fuel Burn & 0.35s Cooldown Recharge');
 {
-  const state = createInitialMandoState();
+  const state = createInitialHunterState();
   const dt = 0.02;
 
   // Burn jetpack for 1.0 second (50 steps of 0.02s) with forward air steering
   for (let i = 0; i < 50; i++) {
-    stepMandoPhysics(state, { jetpack: true, forward: 1 }, dt);
+    stepHunterPhysics(state, { jetpack: true, forward: 1 }, dt);
   }
 
   assert(state.isJetpacking, 'Jetpack must be active while holding jetpack with fuel');
   assert(!state.isGrounded, 'Must be airborne while jetpacking upward');
-  const expectedNetClimbVz = (JETPACK_THRUST - MANDO_GRAVITY) * 1.0; // 8.69 m/s
+  const expectedNetClimbVz = (JETPACK_THRUST - HUNTER_GRAVITY) * 1.0; // 8.69 m/s
   assert(
     Math.abs(state.vz - expectedNetClimbVz) < 0.15,
     `Expected climb vz ≈ ${expectedNetClimbVz.toFixed(2)}, got ${state.vz.toFixed(2)}`,
@@ -147,7 +147,7 @@ console.log('\n[TEST 4] Z-6 Jetpack Climb, Air Steering, Fuel Burn & 0.35s Coold
   assert(state.vx > 10.0, `Expected air steering forward vx > 10 m/s, got ${state.vx.toFixed(2)}`);
 
   // Drop back to ground and verify 0.35s cooldown before recharge starts
-  const landed = createInitialMandoState({
+  const landed = createInitialHunterState({
     z: 0,
     isGrounded: true,
     isJetpacking: false,
@@ -157,7 +157,7 @@ console.log('\n[TEST 4] Z-6 Jetpack Climb, Air Steering, Fuel Burn & 0.35s Coold
 
   // Step 0.20s (still within 0.35s cooldown) -> fuel must remain 50.0
   for (let i = 0; i < 10; i++) {
-    stepMandoPhysics(landed, {}, 0.02);
+    stepHunterPhysics(landed, {}, 0.02);
   }
   assert(
     Math.abs(landed.jetpackFuel - 50.0) < 1e-4,
@@ -166,7 +166,7 @@ console.log('\n[TEST 4] Z-6 Jetpack Climb, Air Steering, Fuel Burn & 0.35s Coold
 
   // Step another 1.0s after cooldown -> fuel must recharge at 35.0/s
   for (let i = 0; i < 60; i++) {
-    stepMandoPhysics(landed, {}, 0.02);
+    stepHunterPhysics(landed, {}, 0.02);
   }
   assert(
     landed.jetpackFuel > 80.0,
@@ -180,10 +180,10 @@ console.log('\n[TEST 4] Z-6 Jetpack Climb, Air Steering, Fuel Burn & 0.35s Coold
 // ============================================================================
 console.log('\n[TEST 5] Jetpack Soft Altitude Ceiling (65.0m)');
 {
-  const state = createInitialMandoState({ z: 62.0, isGrounded: false, jetpackFuel: 100 });
+  const state = createInitialHunterState({ z: 62.0, isGrounded: false, jetpackFuel: 100 });
   for (let i = 0; i < 120; i++) {
     state.jetpackFuel = 100; // Keep fueled to test ceiling clamp
-    stepMandoPhysics(state, { jetpack: true }, 1 / 60);
+    stepHunterPhysics(state, { jetpack: true }, 1 / 60);
   }
   assert(
     state.z <= JETPACK_MAX_ALTITUDE_M + 1e-4,
@@ -193,14 +193,14 @@ console.log('\n[TEST 5] Jetpack Soft Altitude Ceiling (65.0m)');
 }
 
 // ============================================================================
-// TEST 6: Building Wall Push-Out & Walkable Rooftop Landing (Cantina & Pad)
+// TEST 6: Building Wall Push-Out & Walkable Rooftop Landing (Saloon & Pad)
 // ============================================================================
 console.log('\n[TEST 6] Building Wall Collision & Walkable Rooftop Landing');
 {
-  const colliders: MandoStructureCollider[] = [
+  const colliders: HunterStructureCollider[] = [
     {
       kind: 'aabb',
-      id: 'guild-hall',
+      id: 'syndicate-hall',
       minX: 4.0,
       maxX: 12.0,
       minY: -4.0,
@@ -221,23 +221,23 @@ console.log('\n[TEST 6] Building Wall Collision & Walkable Rooftop Landing');
     },
   ];
 
-  const physics = new MandoPhysics({
+  const physics = new HunterPhysics({
     groundElevation: () => 0,
     colliders,
   });
 
-  // 1. Walk horizontally into the Guild Hall wall at ground level (z = 0)
+  // 1. Walk horizontally into the Syndicate Hall wall at ground level (z = 0)
   for (let i = 0; i < 120; i++) {
     physics.update(1 / 60, { forward: 1, sprint: true });
   }
   const wallBlocked = physics.getState();
   assert(
     wallBlocked.x <= 4.0 - 0.44,
-    `Mando must be pushed out by Guild Hall wall at x=4.0 (got x=${wallBlocked.x.toFixed(3)})`,
+    `Hunter must be pushed out by Syndicate Hall wall at x=4.0 (got x=${wallBlocked.x.toFixed(3)})`,
   );
   assert(wallBlocked.z === 0, 'Must remain on ground while pushing against wall');
 
-  // 2. Ignite Jetpack to fly up above the 6.5m Guild Hall roof, position over the center of the roof, and land
+  // 2. Ignite Jetpack to fly up above the 6.5m Syndicate Hall roof, position over the center of the roof, and land
   for (let i = 0; i < 65; i++) {
     physics.update(1 / 60, { jetpack: true });
   }
@@ -247,10 +247,10 @@ console.log('\n[TEST 6] Building Wall Collision & Walkable Rooftop Landing');
   const airborneOverRoof = physics.getState();
   assert(
     airborneOverRoof.z > 6.5 && airborneOverRoof.x > 4.2 && airborneOverRoof.x < 11.8,
-    `Mando should have flown over Guild Hall roof (got x=${airborneOverRoof.x.toFixed(2)}, z=${airborneOverRoof.z.toFixed(2)})`,
+    `Hunter should have flown over Syndicate Hall roof (got x=${airborneOverRoof.x.toFixed(2)}, z=${airborneOverRoof.z.toFixed(2)})`,
   );
 
-  // Zero horizontal velocity over the rooftop and release jetpack to descend onto Guild Hall rooftop (z = 6.5m)
+  // Zero horizontal velocity over the rooftop and release jetpack to descend onto Syndicate Hall rooftop (z = 6.5m)
   physics.setState({ vx: 0, vy: 0, x: 8.0, y: 0.0 });
   for (let i = 0; i < 180; i++) {
     physics.update(1 / 60, {});
@@ -258,17 +258,17 @@ console.log('\n[TEST 6] Building Wall Collision & Walkable Rooftop Landing');
   const onRoof = physics.getState();
   assert(
     onRoof.isGrounded,
-    `Must be grounded after landing on Guild Hall rooftop (got z=${onRoof.z.toFixed(2)}, vz=${onRoof.vz.toFixed(2)})`,
+    `Must be grounded after landing on Syndicate Hall rooftop (got z=${onRoof.z.toFixed(2)}, vz=${onRoof.vz.toFixed(2)})`,
   );
   assert(
     Math.abs(onRoof.z - 6.5) < 1e-4,
     `Expected rooftop floorZ = 6.5m, got ${onRoof.z.toFixed(3)}m`,
   );
   assert(
-    onRoof.standingOnStructureId === 'guild-hall',
-    `Expected standingOnStructureId = 'guild-hall', got '${onRoof.standingOnStructureId}'`,
+    onRoof.standingOnStructureId === 'syndicate-hall',
+    `Expected standingOnStructureId = 'syndicate-hall', got '${onRoof.standingOnStructureId}'`,
   );
-  console.log('  ✓ Building wall push-out & rooftop landing (z = 6.5m, id = guild-hall) verified');
+  console.log('  ✓ Building wall push-out & rooftop landing (z = 6.5m, id = syndicate-hall) verified');
 }
 
 // ============================================================================
@@ -276,7 +276,7 @@ console.log('\n[TEST 6] Building Wall Collision & Walkable Rooftop Landing');
 // ============================================================================
 console.log('\n[TEST 7] @lunar/world/LunarWorldGenerator Reuse & Babylon.js NullEngine Boot');
 {
-  const gen = new LunarWorldGenerator('nevarro-season1');
+  const gen = new LunarWorldGenerator('dustport-season1');
   const h0 = gen.elevationAt(0, 0);
   const hOuter = gen.elevationAt(120, -85);
   assert(Number.isFinite(h0) && Number.isFinite(hOuter), 'LunarWorldGenerator.elevationAt must return finite elevation');
@@ -289,4 +289,4 @@ console.log('\n[TEST 7] @lunar/world/LunarWorldGenerator Reuse & Babylon.js Null
   console.log('  ✓ @lunar/world/LunarWorldGenerator & Babylon.js NullEngine verified');
 }
 
-console.log('\n🎉 [Spec 40 Phase 1] All Mandalorian Scaffold & MandoPhysics tests PASSED!');
+console.log('\n🎉 [Spec 40 Phase 1] All Bounty Hunter Scaffold & HunterPhysics tests PASSED!');

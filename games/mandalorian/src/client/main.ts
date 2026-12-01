@@ -1,32 +1,32 @@
 /**
- * Mandalorian: Nevarro Frontier — browser entry point (Spec 41 §3 Phase 1).
+ * Frontier Bounty: Dustport — browser entry point (Spec 41 §3 Phase 1).
  *
  * Instantiates the Babylon.js WebGL2 `Engine` against `#renderCanvas`
  * (antialias + adaptToDeviceRatio), wires a clean window-resize handler, bootstraps
- * `MandoApp`, starts the render loop, and exposes `window.__mandoApp` for
+ * `HunterApp`, starts the render loop, and exposes `window.__hunterApp` for
  * diagnostics/inspection.
  *
- * Run (dev):  npx vite --root games/mandalorian   →  /src/client/index.html
- * Build:      npx vite build --root games/mandalorian
+ * Run (dev):  npx vite --host 0.0.0.0 --port 5175   →  /src/client/index.html
+ * Build:      npx vite build
  */
 
-import '../ui/mando-hud.css';
+import '../ui/hunter-hud.css';
 import { Engine } from '@babylonjs/core/Engines/engine';
-import { MandoApp } from './MandoApp.ts';
+import { HunterApp } from './HunterApp.ts';
 
 /** Global diagnostics handle (also consumed by the headless smoke suite). */
-interface MandoGlobal {
-  __mandoApp?: MandoApp;
+interface HunterGlobal {
+  __hunterApp?: HunterApp;
 }
 
 function failToPage(message: string): void {
-  const hud = document.getElementById('mando-hud');
+  const hud = document.getElementById('hunter-hud');
   if (hud !== null) {
-    hud.innerHTML = `<div class="mando-panel" style="color:#ef4444">Boot error: ${message}</div>`;
+    hud.innerHTML = `<div class="hunter-panel" style="color:#ef4444">Boot error: ${message}</div>`;
   }
 }
 
-function boot(): MandoApp | null {
+function boot(): HunterApp | null {
   const canvas = document.getElementById('renderCanvas') as HTMLCanvasElement | null;
   if (canvas === null) {
     failToPage('index.html is missing its <canvas id="renderCanvas">');
@@ -36,10 +36,10 @@ function boot(): MandoApp | null {
   // WebGL2 engine: antialias on, adapt to device pixel ratio for crisp HiDPI.
   const engine = new Engine(canvas, true, undefined, true);
 
-  const app = new MandoApp(engine, canvas);
+  const app = new HunterApp(engine, canvas);
   app.run();
 
-  (globalThis as MandoGlobal).__mandoApp = app;
+  (globalThis as HunterGlobal).__hunterApp = app;
 
   // Clean window-resize handling → keep the backbuffer in lock-step with the
   // viewport so HiDPI canvases never blur or letterbox.
@@ -47,7 +47,7 @@ function boot(): MandoApp | null {
     app.resize();
   });
 
-  document.dispatchEvent(new CustomEvent('mandalorian:ready', { detail: { app } }));
+  document.dispatchEvent(new CustomEvent('frontier:ready', { detail: { app } }));
   return app;
 }
 

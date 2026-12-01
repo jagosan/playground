@@ -3,12 +3,12 @@
  *
  * Headless, pure-procedural NullEngine-safe verification of the unified
  * client core loop, third-person chase camera, and landmark discovery:
- *   - `client/MandoApp.ts` (frame loop dt clamp, camera presets + orbit
+ *   - `client/HunterApp.ts` (frame loop dt clamp, camera presets + orbit
  *     drag-look state, spring chase follow, landmark tracker, HUD push)
- *   - `ui/MandoHUD.ts`     (discovery banner + X/N landmark mirroring)
- *   - `audio/MandoAudioSystem.ts` (discovery chime voice + ledger isolation)
+ *   - `ui/HunterHUD.ts`     (discovery banner + X/N landmark mirroring)
+ *   - `audio/HunterAudioSystem.ts` (discovery chime voice + ledger isolation)
  *
- * Runs under `npx tsx scripts/smoke-mandalorian-browser.ts`
+ * Runs under `npx tsx scripts/smoke-frontier-browser.ts`
  * (exit 0 == all green). Zero DOM/canvas/GLB dependencies.
  *
  * Covers every Spec 41 §3 Phase 2 requirement:
@@ -27,7 +27,7 @@
 import { NullEngine } from '@babylonjs/core/Engines/nullEngine.js';
 
 import {
-  MandoApp,
+  HunterApp,
   CAMERA_PRESETS,
   CAMERA_PRESET_ORDER,
   CAMERA_TARGET_HEIGHT_M,
@@ -40,12 +40,12 @@ import {
   findUndiscoveredLandmarkAt,
   nextCameraPreset,
   springEase,
-} from '../src/client/MandoApp.ts';
+} from '../src/client/HunterApp.ts';
 import type {
   CameraPresetName,
   LandmarkProximityLike,
-} from '../src/client/MandoApp.ts';
-import { NEVARRO_LANDMARKS } from '../src/world/NevarroWorldScene.ts';
+} from '../src/client/HunterApp.ts';
+import { DUSTPORT_LANDMARKS } from '../src/world/DustportWorldScene.ts';
 
 let failures = 0;
 function assert(cond: boolean, msg: string): void {
@@ -151,25 +151,25 @@ assert(
 );
 
 // Registry sanity: the five canonical Spec 41 landmarks exist.
-const LM_IDS = NEVARRO_LANDMARKS.map((l) => lm_id(l)).join(',');
+const LM_IDS = DUSTPORT_LANDMARKS.map((l) => lm_id(l)).join(',');
 function lm_id(l: { id: string }): string {
   return l.id;
 }
 for (const id of [
-  'the-cantina',
-  'bounty-hunters-guild',
-  'armorer-forge',
+  'the-saloon',
+  'bounty-hunters-syndicate',
+  'foundry-forge',
   'market-bazaar',
   'durasteel-landing-pad',
 ]) {
-  assert(LM_IDS.includes(id), `NEVARRO_LANDMARKS contains '${id}'`);
+  assert(LM_IDS.includes(id), `DUSTPORT_LANDMARKS contains '${id}'`);
 }
 
 // ---------------------------------------------------------------------------
 // C. Headless app + dt clamp.
 // ---------------------------------------------------------------------------
 const engine = new NullEngine();
-const app = new MandoApp(engine, null);
+const app = new HunterApp(engine, null);
 
 assert(app.hud.isHeadless() === true, 'HUD headless with null canvas');
 assert(app.audio.isHeadless === true, 'audio headless');
@@ -226,21 +226,21 @@ assert(
 // ---------------------------------------------------------------------------
 // E. Landmark discovery tracker.
 // ---------------------------------------------------------------------------
-// The default spawn sits inside the Guild Hall capture radius, so early
+// The default spawn sits inside the Syndicate Hall capture radius, so early
 // warm-up ticks may already have discovered landmarks. Start clean and
 // baseline the chime counter for this section.
 app.visitedLandmarks.clear();
 const chimeBase = app.audio.getPlayCount('discovery_chime');
 
-const cantina = NEVARRO_LANDMARKS.find((l) => l.id === 'the-cantina');
-assert(cantina !== undefined, 'cantina registry entry exists');
-if (cantina) {
-  app.mando.x = cantina.x;
-  app.mando.y = cantina.y;
+const saloon = DUSTPORT_LANDMARKS.find((l) => l.id === 'the-saloon');
+assert(saloon !== undefined, 'saloon registry entry exists');
+if (saloon) {
+  app.hunter.x = saloon.x;
+  app.hunter.y = saloon.y;
   const found = app.tickLandmarkDiscovery();
-  assert(found?.id === 'the-cantina', 'tick discovers cantina on proximity');
+  assert(found?.id === 'the-saloon', 'tick discovers saloon on proximity');
   assert(
-    app.visitedLandmarks.has('the-cantina'),
+    app.visitedLandmarks.has('the-saloon'),
     'discovered landmark marked visited',
   );
   assert(app.discoveredCount === 1, 'discoveredCount == 1');
@@ -250,8 +250,8 @@ if (cantina) {
   );
   const banner = app.discoveryBannerText ?? '';
   assert(
-    banner.startsWith('DISCOVERED:') && banner.includes('THE CANTINA'),
-    `banner reads DISCOVERED: THE CANTINA (got '${banner}')`,
+    banner.startsWith('DISCOVERED:') && banner.includes('THE SALOON'),
+    `banner reads DISCOVERED: THE SALOON (got '${banner}')`,
   );
   assert(banner.includes('1/5'), 'banner carries X/5 counter');
 
@@ -268,16 +268,16 @@ if (cantina) {
   const hudData = app.hud.getLastData();
   assert(hudData !== null, 'HUD received traversal data');
   assert(
-    hudData !== null && hudData.visitedLandmarks.has('the-cantina'),
+    hudData !== null && hudData.visitedLandmarks.has('the-saloon'),
     'HUD mirrors visited set',
   );
   assert(
     hudData !== null &&
-      hudData.landmarks.length === NEVARRO_LANDMARKS.length,
+      hudData.landmarks.length === DUSTPORT_LANDMARKS.length,
     'HUD receives full landmark checklist',
   );
   assert(
-    hudData !== null && (hudData.discoveryText ?? '').includes('THE CANTINA'),
+    hudData !== null && (hudData.discoveryText ?? '').includes('THE SALOON'),
     'HUD mirrors discovery banner text',
   );
 
@@ -294,19 +294,19 @@ if (cantina) {
 
 // Discover all five landmarks by teleporting into each capture circle
 // (drain each position fully — overlapping circles resolve one per tick).
-for (const lm of NEVARRO_LANDMARKS) {
-  app.mando.x = lm.x;
-  app.mando.y = lm.y;
+for (const lm of DUSTPORT_LANDMARKS) {
+  app.hunter.x = lm.x;
+  app.hunter.y = lm.y;
   let guard = 0;
   while (app.tickLandmarkDiscovery() !== null && guard < 10) guard += 1;
 }
 assert(
-  app.discoveredCount === NEVARRO_LANDMARKS.length,
-  `all ${NEVARRO_LANDMARKS.length} landmarks discovered (got ${app.discoveredCount})`,
+  app.discoveredCount === DUSTPORT_LANDMARKS.length,
+  `all ${DUSTPORT_LANDMARKS.length} landmarks discovered (got ${app.discoveredCount})`,
 );
 const chimes = app.audio.getPlayCount('discovery_chime') - chimeBase;
 assert(
-  chimes === NEVARRO_LANDMARKS.length,
+  chimes === DUSTPORT_LANDMARKS.length,
   `one chime per landmark (got ${chimes})`,
 );
 // Discovery voice is NOT part of the fixed 5-key combat ledger.
@@ -320,26 +320,26 @@ assert(
 // ---------------------------------------------------------------------------
 app.cameraPreset = 'chase' satisfies CameraPresetName;
 app.cameraPitch = CAMERA_PRESETS.chase.pitchRad;
-app.mando.x = 0;
-app.mando.y = 0;
-app.mando.heading = 0;
+app.hunter.x = 0;
+app.hunter.y = 0;
+app.hunter.heading = 0;
 // Settle the spring.
 for (let i = 0; i < 60; i++) app.update(1 / 60);
 
 const camPos = app.camera.position;
 // Babylon mapping: physics (x,y,z-up) → (x, z, y). Camera behind -heading → -x.
-assert(camPos.x > app.mando.x - 8.5 && camPos.x < app.mando.x - 4,
+assert(camPos.x > app.hunter.x - 8.5 && camPos.x < app.hunter.x - 4,
   `camera trails behind along -x (x=${camPos.x.toFixed(2)})`);
 const horizDist = Math.hypot(
-  camPos.x - app.mando.x,
-  camPos.z - app.mando.y, // Babylon z == physics y
+  camPos.x - app.hunter.x,
+  camPos.z - app.hunter.y, // Babylon z == physics y
 );
 assert(
   Math.abs(horizDist - CAMERA_PRESETS.chase.distanceM * Math.cos(0.28)) < 0.5,
   `spring settled near preset orbit (horiz=${horizDist.toFixed(2)})`,
 );
 assert(
-  camPos.y > app.mando.z + CAMERA_TARGET_HEIGHT_M,
+  camPos.y > app.hunter.z + CAMERA_TARGET_HEIGHT_M,
   'camera elevated above shoulder line (Babylon y)',
 );
 

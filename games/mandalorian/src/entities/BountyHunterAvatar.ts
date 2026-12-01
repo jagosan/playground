@@ -1,15 +1,15 @@
 /**
- * Mandalorian: Nevarro Frontier — Procedural Beskar Armor Avatar (Spec 40 §3.2)
+ * Frontier Bounty: Dustport — Procedural Titanium Armor Avatar (Spec 40 §3.2)
  *
- * Phase 2: NullEngine-safe procedural mesh hierarchy with T-visor helmet,
- * pauldrons, chestplate, cape, Z-6 jetpack with twin angled nozzles and
+ * Phase 2: NullEngine-safe procedural mesh hierarchy with visor helmet,
+ * pauldrons, chestplate, cape, Twin-Nozzle rocket pack with twin angled nozzles and
  * emissive orange-cyan thruster cones. Grounded walk/sprint and jetpack
  * flight animations via `update(state, dt)`.
  *
  * Strict Invariants:
  * - Pure procedural code (100% NullEngine-safe, zero DOM/canvas/GLB dependencies)
  * - TypeScript strict compliance (verbatimModuleSyntax, import type, noUncheckedIndexedAccess)
- * - Coordinate mapping: MandoPhysics uses (x,y,z) with z vertical; Babylon uses Y-up (x,z,y)
+ * - Coordinate mapping: HunterPhysics uses (x,y,z) with z vertical; Babylon uses Y-up (x,z,y)
  */
 
 import { Scene } from '@babylonjs/core/scene.js';
@@ -131,7 +131,7 @@ function createDisc(
 // MATERIAL CREATION
 // ============================================================================
 
-function createBeskarMaterial(scene: Scene, name: string): PBRMaterial {
+function createTitaniumMaterial(scene: Scene, name: string): PBRMaterial {
   const mat = new PBRMaterial(name, scene);
   mat.albedoColor = new Color3(0.72, 0.76, 0.8); // #b8c2cc
   mat.emissiveColor = new Color3(0.05, 0.05, 0.08);
@@ -140,7 +140,7 @@ function createBeskarMaterial(scene: Scene, name: string): PBRMaterial {
   return mat;
 }
 
-function createTVisorMaterial(scene: Scene, name: string): StandardMaterial {
+function createVisorMaterial(scene: Scene, name: string): StandardMaterial {
   const mat = new StandardMaterial(name, scene);
   mat.diffuseColor = new Color3(0.035, 0.05, 0.078); // #090d14
   mat.emissiveColor = new Color3(0.01, 0.01, 0.015);
@@ -195,14 +195,14 @@ function createThrusterMaterial(
 }
 
 // ============================================================================
-// MANDALORIANAVATAR CLASS
+// BOUNTY_HUNTERAVATAR CLASS
 // ============================================================================
 
 /**
- * Procedural Beskar armor avatar with T-visor helmet, pauldrons, chestplate,
- * cape, and Z-6 jetpack with twin thruster cones.
+ * Procedural Titanium armor avatar with visor helmet, pauldrons, chestplate,
+ * cape, and Twin-Nozzle rocket pack with twin thruster cones.
  */
-export class MandalorianAvatar {
+export class BountyHunterAvatar {
   public readonly root: TransformNode;
   public readonly parts: Record<string, AbstractMesh | TransformNode>;
 
@@ -210,26 +210,26 @@ export class MandalorianAvatar {
   private readonly _thrusterMaterials: StandardMaterial[] = [];
 
   /**
-   * Create a procedural Beskar armor Mandalorian avatar.
+   * Create a procedural Titanium armor Bounty Hunter avatar.
    * @param scene Babylon.js scene
    */
   constructor(scene: Scene) {
     // Create root transform node
-    this.root = new TransformNode('MandalorianRoot', scene);
+    this.root = new TransformNode('FrontierRoot', scene);
 
     // Create parts registry
     this.parts = {};
 
     // Create materials
-    const beskarMat = createBeskarMaterial(scene, 'Mando_Beskar');
-    const tVisorMat = createTVisorMaterial(scene, 'Mando_TVisor');
-    const flightSuitMat = createFlightSuitMaterial(scene, 'Mando_FlightSuit');
-    const bandolierMat = createBandolierMaterial(scene, 'Mando_Bandolier');
-    const capeMat = createCapeMaterial(scene, 'Mando_Cape');
-    const jetpackMat = createJetpackMaterial(scene, 'Mando_Jetpack');
+    const titaniumMat = createTitaniumMaterial(scene, 'Hunter_Titanium');
+    const tVisorMat = createVisorMaterial(scene, 'Hunter_Visor');
+    const flightSuitMat = createFlightSuitMaterial(scene, 'Hunter_FlightSuit');
+    const bandolierMat = createBandolierMaterial(scene, 'Hunter_Bandolier');
+    const capeMat = createCapeMaterial(scene, 'Hunter_Cape');
+    const jetpackMat = createJetpackMaterial(scene, 'Hunter_Jetpack');
 
     // Store materials for disposal
-    this._materials.push(beskarMat, tVisorMat, flightSuitMat, bandolierMat, capeMat, jetpackMat);
+    this._materials.push(titaniumMat, tVisorMat, flightSuitMat, bandolierMat, capeMat, jetpackMat);
 
     // ====================
     // HELMET ASSEMBLY
@@ -239,10 +239,10 @@ export class MandalorianAvatar {
     const helmetBase = createCylinder(scene, 'helmet', 0.45, 0.32, 32);
     helmetBase.position.y = 0.68;
     helmetBase.parent = this.root;
-    helmetBase.material = beskarMat;
+    helmetBase.material = titaniumMat;
     this.parts.helmet = helmetBase;
 
-    // T-visor (dark recessed eye slit)
+    // visor (dark recessed eye slit)
     const tVisor = createBox(scene, 'tVisor', 0.22, 0.06, 0.18);
     tVisor.position.set(0, 0.68, 0.24);
     tVisor.rotation.x = -Math.PI / 6;
@@ -255,7 +255,7 @@ export class MandalorianAvatar {
     rangefinder.position.set(0.16, 0.78, 0.22);
     rangefinder.rotation.z = -Math.PI / 4;
     rangefinder.parent = this.root;
-    rangefinder.material = beskarMat;
+    rangefinder.material = titaniumMat;
     this.parts.rangefinder = rangefinder;
 
     // ====================
@@ -266,7 +266,7 @@ export class MandalorianAvatar {
     const chestplate = createBox(scene, 'chestplate', 0.38, 0.55, 0.18);
     chestplate.position.set(0, 0.42, 0.08);
     chestplate.parent = this.root;
-    chestplate.material = beskarMat;
+    chestplate.material = titaniumMat;
     this.parts.chestplate = chestplate;
 
     // Bandolier (brown leather belt across chest)
@@ -285,21 +285,21 @@ export class MandalorianAvatar {
     pauldronLeft.position.set(-0.28, 0.58, 0.02);
     pauldronLeft.rotation.z = Math.PI / 4;
     pauldronLeft.parent = this.root;
-    pauldronLeft.material = beskarMat;
+    pauldronLeft.material = titaniumMat;
     this.parts.pauldronLeft = pauldronLeft;
 
-    // Right pauldron (with Mudhorn-inspired accent - small circular emblem)
+    // Right pauldron (with horned-beast-inspired accent - small circular emblem)
     const pauldronRight = createCylinder(scene, 'pauldronRight', 0.28, 0.38, 16);
     pauldronRight.position.set(0.28, 0.58, 0.02);
     pauldronRight.rotation.z = -Math.PI / 4;
     pauldronRight.parent = this.root;
-    pauldronRight.material = beskarMat;
+    pauldronRight.material = titaniumMat;
     this.parts.pauldronRight = pauldronRight;
 
     const pauldronAccent = createSphere(scene, 'pauldronAccent', 0.06, 8);
     pauldronAccent.position.set(0.32, 0.58, 0.18);
     pauldronAccent.parent = pauldronRight;
-    pauldronAccent.material = beskarMat;
+    pauldronAccent.material = titaniumMat;
 
     // ====================
     // CAPE (multi-segment articulated)
@@ -325,7 +325,7 @@ export class MandalorianAvatar {
     this.parts.cape = capeAnchor; // Main cape reference
 
     // ====================
-    // JETPACK ASSEMBLY (Z-6 with twin angled nozzles)
+    // JETPACK ASSEMBLY (Twin-Nozzle with twin angled nozzles)
     // ====================
 
     // Jetpack main body
@@ -420,7 +420,7 @@ export class MandalorianAvatar {
     const leftShoulderPad = createCylinder(scene, 'leftShoulderPad', 0.18, 0.22, 16);
     leftShoulderPad.position.set(0, -0.02, 0);
     leftShoulderPad.parent = leftArm;
-    leftShoulderPad.material = beskarMat;
+    leftShoulderPad.material = titaniumMat;
     this.parts.leftShoulderPad = leftShoulderPad;
 
     const leftForearm = new TransformNode('leftForearm', scene);
@@ -450,7 +450,7 @@ export class MandalorianAvatar {
     const rightShoulderPad = createCylinder(scene, 'rightShoulderPad', 0.18, 0.22, 16);
     rightShoulderPad.position.set(0, -0.02, 0);
     rightShoulderPad.parent = rightArm;
-    rightShoulderPad.material = beskarMat;
+    rightShoulderPad.material = titaniumMat;
     this.parts.rightShoulderPad = rightShoulderPad;
 
     const rightForearm = new TransformNode('rightForearm', scene);
@@ -480,7 +480,7 @@ export class MandalorianAvatar {
     const leftGreave = createCylinder(scene, 'leftGreave', 0.42, 0.11, 16);
     leftGreave.position.set(0, -0.32, 0);
     leftGreave.parent = leftUpperLeg;
-    leftGreave.material = beskarMat;
+    leftGreave.material = titaniumMat;
     this.parts.leftGreave = leftGreave;
 
     const leftBoot = createCylinder(scene, 'bootLeft', 0.18, 0.14, 16);
@@ -506,7 +506,7 @@ export class MandalorianAvatar {
     const rightGreave = createCylinder(scene, 'rightGreave', 0.42, 0.11, 16);
     rightGreave.position.set(0, -0.32, 0);
     rightGreave.parent = rightUpperLeg;
-    rightGreave.material = beskarMat;
+    rightGreave.material = titaniumMat;
     this.parts.rightGreave = rightGreave;
 
     const rightBoot = createCylinder(scene, 'bootRight', 0.18, 0.14, 16);
@@ -518,11 +518,11 @@ export class MandalorianAvatar {
 
   /**
    * Update avatar animation based on physics state.
-   * @param state MandoPhysics state
+   * @param state HunterPhysics state
    * @param dt Delta time in seconds
    */
   public update(state: any, dt: number): void {
-    // Coordinate mapping: MandoPhysics (x,y,z) with z vertical -> Babylon Y-up (x,z,y)
+    // Coordinate mapping: HunterPhysics (x,y,z) with z vertical -> Babylon Y-up (x,z,y)
     this.root.position.set(state.x, state.z, state.y);
 
     // Set heading (rotation around Y axis)

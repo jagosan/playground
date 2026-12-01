@@ -1,8 +1,8 @@
-# Mandalorian: Nevarro Frontier
+# Frontier Bounty: Dustport
 
-Mandalorian: Nevarro Frontier minigame - walking + jetpack physics (Spec 40)
+Frontier Bounty: Dustport minigame - walking + jetpack physics (Spec 40)
 
-## Phase 1: Subproject Scaffold & MandoPhysics.ts
+## Phase 1: Subproject Scaffold & HunterPhysics.ts
 
 - 9.81 m/s² terrestrial gravity
 - Walk speed: 4.5 m/s

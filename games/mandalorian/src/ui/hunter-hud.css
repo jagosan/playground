@@ -1,5 +1,5 @@
-/* Beskar-themed glassmorphic HUD */
-#mando-hud {
+/* Titanium-themed glassmorphic HUD */
+#hunter-hud {
   position: fixed;
   top: 0;
   left: 0;
@@ -11,13 +11,13 @@
   font-family: 'Courier New', Courier, monospace;
 }
 
-#mando-hud.is-hidden {
+#hunter-hud.is-hidden {
   opacity: 0;
   pointer-events: none;
 }
 
 /* Glassmorphic panel style */
-.mando-panel {
+.hunter-panel {
   background: rgba(15, 23, 42, 0.78);
   border: 2px solid #b8c2cc;
   border-radius: 8px;
@@ -26,27 +26,27 @@
 }
 
 /* Top-left: Landmarks */
-.mando-landmarks {
+.hunter-landmarks {
   position: absolute;
   top: 16px;
   left: 16px;
   min-width: 200px;
 }
 
-.mando-landmarks h3 {
+.hunter-landmarks h3 {
   margin: 0 0 8px 0;
   font-size: 14px;
   text-transform: uppercase;
   color: #f59e0b;
 }
 
-.mando-landmarks ul {
+.hunter-landmarks ul {
   list-style: none;
   padding: 0;
   margin: 0;
 }
 
-.mando-landmarks li {
+.hunter-landmarks li {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -54,14 +54,14 @@
   margin-bottom: 4px;
 }
 
-.mando-landmark-checked::before {
+.hunter-landmark-checked::before {
   content: '✓';
   color: #f59e0b;
   font-weight: bold;
 }
 
 /* Bottom-center: Jetpack panel (fuel + altitude) */
-.mando-jetpack-panel {
+.hunter-jetpack-panel {
   position: absolute;
   bottom: 24px;
   left: 50%;
@@ -70,7 +70,7 @@
   min-width: 300px;
 }
 
-.mando-fuel-bar-container {
+.hunter-fuel-bar-container {
   width: 100%;
   height: 16px;
   background: rgba(0, 0, 0, 0.5);
@@ -80,14 +80,14 @@
   margin-bottom: 8px;
 }
 
-.mando-fuel-bar {
+.hunter-fuel-bar {
   height: 100%;
   width: 100%;
   background: linear-gradient(90deg, #f59e0b, #d97706);
   transition: width 0.2s ease;
 }
 
-.mando-fuel-bar.low-fuel {
+.hunter-fuel-bar.low-fuel {
   background: linear-gradient(90deg, #ef4444, #dc2626);
   animation: pulse 1s infinite;
 }
@@ -97,18 +97,18 @@
   50% { opacity: 0.7; }
 }
 
-.mando-altitude-readout {
+.hunter-altitude-readout {
   font-size: 18px;
   color: #b8c2cc;
   font-weight: bold;
 }
 
-.mando-altitude-readout.warning {
+.hunter-altitude-readout.warning {
   color: #f59e0b;
 }
 
 /* Bottom-right: Controls hint */
-.mando-controls-hint {
+.hunter-controls-hint {
   position: absolute;
   bottom: 16px;
   right: 16px;
@@ -117,12 +117,12 @@
   opacity: 0.8;
 }
 
-.mando-controls-hint div {
+.hunter-controls-hint div {
   margin-bottom: 2px;
 }
 
 /* Touch buttons cluster */
-.mando-touch-cluster {
+.hunter-touch-cluster {
   position: absolute;
   bottom: 16px;
   display: flex;
@@ -130,7 +130,7 @@
   pointer-events: auto;
 }
 
-.mando-touch-btn {
+.hunter-touch-btn {
   width: 72px;
   height: 72px;
   border-radius: 50%;
@@ -147,22 +147,22 @@
   backdrop-filter: blur(4px);
 }
 
-.mando-touch-btn:hover {
+.hunter-touch-btn:hover {
   background: rgba(245, 158, 11, 0.2);
   border-color: #f59e0b;
   color: #f59e0b;
 }
 
-.mando-touch-btn:active {
+.hunter-touch-btn:active {
   transform: scale(0.95);
   background: rgba(245, 158, 11, 0.3);
 }
 
-.mando-touch-cluster.left {
+.hunter-touch-cluster.left {
   left: 16px;
 }
 
-.mando-touch-cluster.right {
+.hunter-touch-cluster.right {
   right: 16px;
 }
 
@@ -170,9 +170,9 @@
    Spec 42 Phase 4 — Combat HUD (TASK-PLAY-089d)
    ========================================================================== */
 
-/* Center reticle: subtle beskar crosshair, amber on enemy hover,
+/* Center reticle: subtle titanium crosshair, amber on enemy hover,
    white flash on hitmarker. */
-.mando-reticle {
+.hunter-reticle {
   position: absolute;
   left: 50%;
   top: 50%;
@@ -185,7 +185,7 @@
   transition: border-color 80ms ease, box-shadow 80ms ease;
 }
 
-.mando-reticle::after {
+.hunter-reticle::after {
   content: "";
   position: absolute;
   left: 50%;
@@ -197,27 +197,27 @@
   transform: translate(-50%, -50%);
 }
 
-.mando-reticle.is-hover {
+.hunter-reticle.is-hover {
   border-color: #f59e0b;
   box-shadow: 0 0 8px rgba(245, 158, 11, 0.65);
 }
 
-.mando-reticle.is-hover::after {
+.hunter-reticle.is-hover::after {
   background: #f59e0b;
 }
 
-.mando-reticle.is-hit {
+.hunter-reticle.is-hit {
   border-color: #ffffff;
   box-shadow: 0 0 14px rgba(255, 255, 255, 0.9);
   transform: translate(-50%, -50%) scale(1.18);
 }
 
-.mando-reticle.is-hit::after {
+.hunter-reticle.is-hit::after {
   background: #ffffff;
 }
 
-/* Bottom-left: health + beskar + whistling birds charge. */
-.mando-combat-panel {
+/* Bottom-left: health + titanium + micro-missiles charge. */
+.hunter-combat-panel {
   position: absolute;
   left: 16px;
   bottom: 110px;
@@ -229,20 +229,20 @@
   pointer-events: none;
 }
 
-.mando-bar-row {
+.hunter-bar-row {
   display: flex;
   align-items: center;
   gap: 8px;
 }
 
-.mando-bar-label {
+.hunter-bar-label {
   width: 56px;
   font-size: 10px;
   letter-spacing: 0.08em;
   color: #94a3b8;
 }
 
-.mando-bar-track {
+.hunter-bar-track {
   flex: 1;
   height: 10px;
   background: rgba(15, 23, 42, 0.75);
@@ -251,39 +251,39 @@
   overflow: hidden;
 }
 
-.mando-bar-fill {
+.hunter-bar-fill {
   height: 100%;
   transition: width 120ms ease;
 }
 
-.mando-health-bar {
+.hunter-health-bar {
   background: linear-gradient(90deg, #16a34a, #22c55e);
 }
 
-.mando-health-bar.critical {
+.hunter-health-bar.critical {
   background: linear-gradient(90deg, #b91c1c, #ef4444);
-  animation: mando-pulse 0.7s ease-in-out infinite;
+  animation: hunter-pulse 0.7s ease-in-out infinite;
 }
 
-.mando-beskar-bar {
+.hunter-titanium-bar {
   background: linear-gradient(90deg, #9fb4c8, #e2e8f0);
 }
 
-.mando-birds-row {
+.hunter-birds-row {
   display: flex;
   align-items: center;
   gap: 8px;
   margin-top: 2px;
 }
 
-.mando-birds-label {
+.hunter-birds-label {
   font-size: 10px;
   letter-spacing: 0.06em;
   color: #cbd5e1;
   white-space: nowrap;
 }
 
-.mando-birds-charge {
+.hunter-birds-charge {
   flex: 1;
   height: 6px;
   background: rgba(15, 23, 42, 0.75);
@@ -292,25 +292,25 @@
   overflow: hidden;
 }
 
-.mando-birds-fill {
+.hunter-birds-fill {
   height: 100%;
   width: 0%;
   background: #f59e0b;
   transition: width 120ms linear;
 }
 
-.mando-birds-fill.ready {
+.hunter-birds-fill.ready {
   background: linear-gradient(90deg, #f59e0b, #fbbf24);
-  animation: mando-pulse 1.1s ease-in-out infinite;
+  animation: hunter-pulse 1.1s ease-in-out infinite;
 }
 
-@keyframes mando-pulse {
+@keyframes hunter-pulse {
   0%, 100% { opacity: 1; }
   50% { opacity: 0.55; }
 }
 
 /* Top-right: bounty wave / objective tracker + ledger. */
-.mando-bounty-panel {
+.hunter-bounty-panel {
   position: absolute;
   right: 16px;
   top: 16px;
@@ -323,35 +323,35 @@
   pointer-events: none;
 }
 
-.mando-objective-title {
+.hunter-objective-title {
   font-size: 12px;
   font-weight: 700;
   color: #fbbf24;
   letter-spacing: 0.04em;
 }
 
-.mando-enemy-counter {
+.hunter-enemy-counter {
   font-size: 13px;
   color: #e2e8f0;
 }
 
-.mando-ledger-row {
+.hunter-ledger-row {
   display: flex;
   justify-content: flex-end;
   gap: 14px;
   font-size: 12px;
 }
 
-.mando-credits {
+.hunter-credits {
   color: #a3e635;
 }
 
-.mando-ingots {
+.hunter-ingots {
   color: #bae6fd;
 }
 
 /* Interact prompt (bottom center, above combat touch cluster). */
-.mando-interact-prompt {
+.hunter-interact-prompt {
   position: absolute;
   left: 50%;
   bottom: 34%;
@@ -368,12 +368,12 @@
   white-space: nowrap;
 }
 
-.mando-interact-prompt.is-hidden {
+.hunter-interact-prompt.is-hidden {
   display: none;
 }
 
 /* Respawn banner. */
-.mando-respawn-banner {
+.hunter-respawn-banner {
   position: absolute;
   left: 50%;
   top: 28%;
@@ -390,12 +390,12 @@
   white-space: nowrap;
 }
 
-.mando-respawn-banner.is-hidden {
+.hunter-respawn-banner.is-hidden {
   display: none;
 }
 
 /* Spec 41 Phase 2 — landmark discovery banner (center-top, gold). */
-.mando-discovery-banner {
+.hunter-discovery-banner {
   position: absolute;
   left: 50%;
   top: 12%;
@@ -413,27 +413,27 @@
   text-shadow: 0 0 12px rgba(212, 160, 23, 0.55);
 }
 
-.mando-discovery-banner.is-hidden {
+.hunter-discovery-banner.is-hidden {
   display: none;
 }
 
 /* Combat touch cluster sits above the utility cluster on the right. */
-.mando-combat-cluster {
+.hunter-combat-cluster {
   bottom: 100px;
   flex-direction: column-reverse;
 }
 
-.mando-fire-btn {
+.hunter-fire-btn {
   border-color: #ef4444;
   color: #fecaca;
 }
 
-.mando-birds-btn {
+.hunter-birds-btn {
   border-color: #f59e0b;
   color: #fde68a;
 }
 
-.mando-interact-btn {
+.hunter-interact-btn {
   border-color: #22c55e;
   color: #bbf7d0;
 }

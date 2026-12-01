@@ -3,11 +3,11 @@
  *
  * Headless, pure-procedural NullEngine-safe verification of the combat
  * controls, HUD, audio, and client wiring layer:
- *   - `client/MandoApp.ts`   (controls + frame loop + wiring)
- *   - `ui/MandoHUD.ts`       (reticle, combat/bounty panels, headless mirrors)
- *   - `audio/MandoAudioSystem.ts` (procedural Web Audio voices + ledger)
+ *   - `client/HunterApp.ts`   (controls + frame loop + wiring)
+ *   - `ui/HunterHUD.ts`       (reticle, combat/bounty panels, headless mirrors)
+ *   - `audio/HunterAudioSystem.ts` (procedural Web Audio voices + ledger)
  *
- * Runs under `npx tsx scripts/smoke-mandalorian-m2-phase4.ts`
+ * Runs under `npx tsx scripts/smoke-frontier-m2-phase4.ts`
  * (exit 0 == all green). Zero DOM/canvas/GLB dependencies: no `window`,
  * `document`, `navigator`, or audio device exist in this environment and the
  * whole layer must tolerate that.
@@ -17,10 +17,10 @@
  *   B. Pure presentation helpers (birds charge, reticle CSS, credit format).
  *   C. HUD headless lifecycle + combat snapshot mirroring + touch callbacks.
  *   D. Controls: LMB/F fire + cooldown, Q birds + <=4-target lock cap,
- *      E interact (Guild contract accept at Guild Hall, Forge reward claim),
+ *      E interact (Syndicate contract accept at Syndicate Hall, Forge reward claim),
  *      far-away interact no-ops.
  *   E. Reticle state machine: idle -> amber hover -> white hitmarker.
- *   F. Frame-loop integration: enemy fire -> Beskar deflect audio; wave
+ *   F. Frame-loop integration: enemy fire -> Titanium deflect audio; wave
  *      progression through all 5 stages with audio on defeats + Forge anvil.
  *   G. Gamepad edges: RT fire / LB birds / X interact, one shot per press.
  *   H. NullEngine stability: 120 simulated frames + scene.render() clean.
@@ -29,7 +29,7 @@
 import { NullEngine } from '@babylonjs/core/Engines/nullEngine.js';
 
 import {
-  MandoApp,
+  HunterApp,
   computeInteractPrompt,
   findReticleHoverTarget,
   gamepadButtonPressed,
@@ -37,26 +37,26 @@ import {
   GAMEPAD_BUTTON_FIRE,
   GAMEPAD_BUTTON_INTERACT,
   HITMARKER_DURATION_S,
-} from '../src/client/MandoApp.ts';
-import type { GamepadSourceLike } from '../src/client/MandoApp.ts';
+} from '../src/client/HunterApp.ts';
+import type { GamepadSourceLike } from '../src/client/HunterApp.ts';
 import {
-  MandoAudioSystem,
-  MANDO_AUDIO_VOICES,
-} from '../src/audio/MandoAudioSystem.ts';
-import type { MandoVoiceName } from '../src/audio/MandoAudioSystem.ts';
+  HunterAudioSystem,
+  HUNTER_AUDIO_VOICES,
+} from '../src/audio/HunterAudioSystem.ts';
+import type { HunterVoiceName } from '../src/audio/HunterAudioSystem.ts';
 import {
-  MandoHUD,
+  HunterHUD,
   barFraction,
   birdsChargeFraction,
   formatCreditAmount,
   reticleCssClass,
-} from '../src/ui/MandoHUD.ts';
+} from '../src/ui/HunterHUD.ts';
 import {
   BLASTER_FIRE_COOLDOWN_S,
-  WHISTLING_BIRDS_COOLDOWN_S,
-  WHISTLING_BIRDS_MAX_TARGETS,
+  MICRO_MISSILE_SALVO_COOLDOWN_S,
+  MICRO_MISSILE_SALVO_MAX_TARGETS,
 } from '../src/combat/BlasterCombat.ts';
-import { FORGE_REWARD_CREDITS } from '../src/quests/NevarroShootoutQuest.ts';
+import { FORGE_REWARD_CREDITS } from '../src/quests/DustportShootoutQuest.ts';
 
 // ============================================================================
 // ASSERTION HARNESS
@@ -88,18 +88,18 @@ function section(title: string): void {
 // A. AUDIO SYSTEM (headless)
 // ============================================================================
 
-section('A. MandoAudioSystem — headless procedural synth');
+section('A. HunterAudioSystem — headless procedural synth');
 
-const audio = new MandoAudioSystem();
+const audio = new HunterAudioSystem();
 assert(audio.isHeadless === true, 'no AudioContext in tsx env => isHeadless true');
 
 const unlockResult = await audio.unlock();
 assert(unlockResult === undefined, 'unlock() resolves safely headless');
 
-const VOICES: Array<{ method: keyof MandoAudioSystem; voice: MandoVoiceName }> = [
+const VOICES: Array<{ method: keyof HunterAudioSystem; voice: HunterVoiceName }> = [
   { method: 'playBlasterBolt', voice: 'blaster_bolt' },
-  { method: 'playBeskarDeflect', voice: 'beskar_deflect' },
-  { method: 'playWhistlingBirds', voice: 'whistling_birds' },
+  { method: 'playTitaniumDeflect', voice: 'titanium_deflect' },
+  { method: 'playMicroMissileSalvo', voice: 'micro_missiles' },
   { method: 'playTrooperDefeat', voice: 'trooper_defeat' },
   { method: 'playForgeAnvil', voice: 'forge_anvil' },
 ];
@@ -123,15 +123,15 @@ assert(
 );
 
 // Voice composition constants per Spec 42 (documented synth recipes).
-assert(MANDO_AUDIO_VOICES.blaster_bolt.startFreq > MANDO_AUDIO_VOICES.blaster_bolt.endFreq,
+assert(HUNTER_AUDIO_VOICES.blaster_bolt.startFreq > HUNTER_AUDIO_VOICES.blaster_bolt.endFreq,
   'blaster voice sweeps downward (falling "pew")');
-assert(MANDO_AUDIO_VOICES.beskar_deflect.partialsHz.length >= 2,
-  'Beskar ping uses inharmonic high partials');
-assert(MANDO_AUDIO_VOICES.whistling_birds.sweepMultiplier > 1,
-  'Whistling Birds sweep ascends');
-assert(MANDO_AUDIO_VOICES.whistling_birds.trillRateHz > 0,
-  'Whistling Birds trill LFO rate positive');
-assert(MANDO_AUDIO_VOICES.forge_anvil.inharmonicRatios.length === 4,
+assert(HUNTER_AUDIO_VOICES.titanium_deflect.partialsHz.length >= 2,
+  'Titanium ping uses inharmonic high partials');
+assert(HUNTER_AUDIO_VOICES.micro_missiles.sweepMultiplier > 1,
+  'Micro-Missile Salvo sweep ascends');
+assert(HUNTER_AUDIO_VOICES.micro_missiles.trillRateHz > 0,
+  'Micro-Missile Salvo trill LFO rate positive');
+assert(HUNTER_AUDIO_VOICES.forge_anvil.inharmonicRatios.length === 4,
   'Forge anvil has 4 inharmonic metallic partials');
 
 audio.setMasterVolume(0.8); // safe headless
@@ -146,12 +146,12 @@ assert(true, 'dispose() double-call safe headless');
 
 section('B. HUD pure helpers');
 
-assert(birdsChargeFraction(0, WHISTLING_BIRDS_COOLDOWN_S) === 1, 'birds ready => charge 1');
+assert(birdsChargeFraction(0, MICRO_MISSILE_SALVO_COOLDOWN_S) === 1, 'birds ready => charge 1');
 assertNear(
-  birdsChargeFraction(WHISTLING_BIRDS_COOLDOWN_S / 2, WHISTLING_BIRDS_COOLDOWN_S),
+  birdsChargeFraction(MICRO_MISSILE_SALVO_COOLDOWN_S / 2, MICRO_MISSILE_SALVO_COOLDOWN_S),
   0.5, 1e-9, 'half cooldown => charge 0.5',
 );
-assert(birdsChargeFraction(999, WHISTLING_BIRDS_COOLDOWN_S) === 0, 'over-cooldown clamps 0');
+assert(birdsChargeFraction(999, MICRO_MISSILE_SALVO_COOLDOWN_S) === 0, 'over-cooldown clamps 0');
 assert(birdsChargeFraction(5, 0) === 1, 'zero-total => always ready');
 
 assert(reticleCssClass('idle') === '', 'reticle idle => no state class');
@@ -171,12 +171,12 @@ assert(barFraction(100, 0) === 0, 'bar zero-max guards NaN');
 // C. HUD headless lifecycle
 // ============================================================================
 
-section('C. MandoHUD — headless lifecycle + mirrors');
+section('C. HunterHUD — headless lifecycle + mirrors');
 
 let hudFire = 0;
 let hudBirds = 0;
 let hudInteract = 0;
-const hud = new MandoHUD(null, {
+const hud = new HunterHUD(null, {
   onFire: () => { hudFire++; },
   onBirds: () => { hudBirds++; },
   onInteract: () => { hudInteract++; },
@@ -195,16 +195,16 @@ const baseData = {
 hud.update(baseData, {
   health: 80,
   maxHealth: 100,
-  beskarShield: 30,
-  maxBeskarShield: 50,
+  titaniumShield: 30,
+  maxTitaniumShield: 50,
   birdsCooldownS: 6,
-  birdsCooldownTotalS: WHISTLING_BIRDS_COOLDOWN_S,
+  birdsCooldownTotalS: MICRO_MISSILE_SALVO_COOLDOWN_S,
   objectiveTitle: 'Clear the Plaza',
   waveStage: 'WAVE_1_PLAZA',
   enemiesRemaining: 3,
   enemiesTotal: 5,
   credits: 1500,
-  beskarIngots: 1,
+  titaniumIngots: 1,
   reticle: 'hover',
   showInteractPrompt: false,
 });
@@ -226,10 +226,10 @@ assert(true, 'HUD dispose headless-safe');
 // D. CONTROLS — fire / birds / interact
 // ============================================================================
 
-section('D. MandoApp controls — LMB/F fire, Q birds, E interact');
+section('D. HunterApp controls — LMB/F fire, Q birds, E interact');
 
 const engine = new NullEngine();
-const app = new MandoApp(engine, null);
+const app = new HunterApp(engine, null);
 
 assert(app.quest.state.stage === 'CONTRACT_AVAILABLE', 'app boots in CONTRACT_AVAILABLE');
 assert(app.hud.isHeadless() === true, 'app HUD headless (null canvas)');
@@ -255,18 +255,18 @@ app.handleKey('KeyF', true);
 app.handleKey('KeyF', false);
 assert(app.bolts.length === 2, 'F fires again after cooldown');
 
-// Interact far from Guild Hall is a no-op.
-app.mando.x = 0;
-app.mando.y = 0;
+// Interact far from Syndicate Hall is a no-op.
+app.hunter.x = 0;
+app.hunter.y = 0;
 const farEvents = app.interact();
-assert(farEvents.length === 0, 'interact far from Guild Hall does nothing');
+assert(farEvents.length === 0, 'interact far from Syndicate Hall does nothing');
 assert(app.quest.state.stage === 'CONTRACT_AVAILABLE', 'stage unchanged after far interact');
 
-// Interact at Guild Hall accepts the contract.
-app.mando.x = -26;
-app.mando.y = 16;
+// Interact at Syndicate Hall accepts the contract.
+app.hunter.x = -26;
+app.hunter.y = 16;
 const acceptEvents = app.interact();
-assert(acceptEvents.some((e) => e.kind === 'wave_start'), 'E at Guild Hall emits wave_start');
+assert(acceptEvents.some((e) => e.kind === 'wave_start'), 'E at Syndicate Hall emits wave_start');
 assert(app.quest.state.stage === 'WAVE_1_PLAZA', 'contract accepted => WAVE_1_PLAZA');
 assert(app.enemyManager.getEnemies().length === 5, 'wave 1 spawns 5 troopers');
 
@@ -274,7 +274,7 @@ assert(app.enemyManager.getEnemies().length === 5, 'wave 1 spawns 5 troopers');
 for (let i = 0; i < 6; i++) {
   app.enemyManager.spawnEnemy({
     id: `p4_target_${i}`,
-    archetype: 'stormtrooper',
+    archetype: 'outpost_trooper',
     x: -20 + i * 2,
     y: 10,
     z: 0,
@@ -283,28 +283,28 @@ for (let i = 0; i < 6; i++) {
 app.handleKey('KeyQ', true);
 app.handleKey('KeyQ', false);
 assert(
-  app.missiles.length > 0 && app.missiles.length <= WHISTLING_BIRDS_MAX_TARGETS,
-  `birds launch locks <= ${WHISTLING_BIRDS_MAX_TARGETS} targets (got ${app.missiles.length})`,
+  app.missiles.length > 0 && app.missiles.length <= MICRO_MISSILE_SALVO_MAX_TARGETS,
+  `birds launch locks <= ${MICRO_MISSILE_SALVO_MAX_TARGETS} targets (got ${app.missiles.length})`,
 );
-assert(app.audio.getPlayCount('whistling_birds') === 1, 'birds launch triggers trill voice');
+assert(app.audio.getPlayCount('micro_missiles') === 1, 'birds launch triggers trill voice');
 assert(
-  Math.abs(app.combat.birdsCooldownTimer - WHISTLING_BIRDS_COOLDOWN_S) < 1e-6,
+  Math.abs(app.combat.birdsCooldownTimer - MICRO_MISSILE_SALVO_COOLDOWN_S) < 1e-6,
   'birds set 12s cooldown',
 );
 app.handleKey('KeyQ', true);
 app.handleKey('KeyQ', false);
 assert(
-  app.missiles.length <= WHISTLING_BIRDS_MAX_TARGETS,
+  app.missiles.length <= MICRO_MISSILE_SALVO_MAX_TARGETS,
   'birds on cooldown launch nothing new',
 );
 
 // Interact prompt computation.
-const promptGuild = computeInteractPrompt('CONTRACT_AVAILABLE', { x: -26, y: 16 });
-assert(promptGuild.show === true, 'interact prompt shows near Guild Hall');
+const promptSyndicate = computeInteractPrompt('CONTRACT_AVAILABLE', { x: -26, y: 16 });
+assert(promptSyndicate.show === true, 'interact prompt shows near Syndicate Hall');
 const promptFar = computeInteractPrompt('CONTRACT_AVAILABLE', { x: 60, y: 60 });
 assert(promptFar.show === false, 'interact prompt hidden far away');
 const promptForge = computeInteractPrompt('RETURN_TO_FORGE', { x: -22, y: -24 });
-assert(promptForge.show === true && /Forge|Beskar/i.test(promptForge.text),
+assert(promptForge.show === true && /Forge|Titanium/i.test(promptForge.text),
   'Forge reward prompt text at RETURN_TO_FORGE');
 
 // ============================================================================
@@ -334,19 +334,19 @@ assert(
 );
 
 // App-level reticle: aim at a spawned living target => hover in HUD snapshot.
-app.mando.x = 0;
-app.mando.y = 0;
-app.mando.heading = 0;
+app.hunter.x = 0;
+app.hunter.y = 0;
+app.hunter.heading = 0;
 const markerTarget = app.enemyManager.spawnEnemy({
   id: 'p4_reticle',
-  archetype: 'stormtrooper',
+  archetype: 'outpost_trooper',
   x: 5,
   y: 0,
   z: 0,
 });
-// Seat the target at Mando's grounded floor and 1-shot HP so a single bolt
+// Seat the target at Hunter's grounded floor and 1-shot HP so a single bolt
 // defeats it cleanly and emits the hitmarker on that frame.
-markerTarget.z = app.mando.z;
+markerTarget.z = app.hunter.z;
 markerTarget.health = 30;
 app.update(1 / 60);
 assert(app.getReticleState() === 'hover', 'app reticle amber on enemy hover');
@@ -373,29 +373,29 @@ assert(app.getReticleState() !== 'hit', 'hitmarker decays after 0.15s');
 // F. FRAME LOOP INTEGRATION — deflect audio + full quest progression
 // ============================================================================
 
-section('F. Frame loop — Beskar deflect + 5-stage quest + reward anvil');
+section('F. Frame loop — Titanium deflect + 5-stage quest + reward anvil');
 
-// Beskar deflect audio: park an enemy close & in LOS, top player health up
+// Titanium deflect audio: park an enemy close & in LOS, top player health up
 // each frame (avoid respawn), step until it shoots us.
 const shooter = app.enemyManager.spawnEnemy({
   id: 'p4_shooter',
-  archetype: 'stormtrooper',
+  archetype: 'outpost_trooper',
   x: 6,
   y: 0,
   z: 0,
 });
-const deflectBefore = app.audio.getPlayCount('beskar_deflect');
+const deflectBefore = app.audio.getPlayCount('titanium_deflect');
 let deflected = false;
 for (let i = 0; i < 600; i++) {
-  app.combat.health = 100; // test harness keeps Mando alive
+  app.combat.health = 100; // test harness keeps Hunter alive
   app.update(1 / 60);
-  if (app.audio.getPlayCount('beskar_deflect') > deflectBefore ||
-      app.combat.beskarShield < 50) {
+  if (app.audio.getPlayCount('titanium_deflect') > deflectBefore ||
+      app.combat.titaniumShield < 50) {
     deflected = true;
     break;
   }
 }
-assert(deflected, 'enemy fire drains Beskar shield / triggers deflect ping');
+assert(deflected, 'enemy fire drains Titanium shield / triggers deflect ping');
 shooter.alive = false;
 shooter.health = 0;
 
@@ -419,7 +419,7 @@ function stepFrames(n: number): void {
 const defeatVoicesBefore = app.audio.getPlayCount('trooper_defeat');
 defeatAllCurrent();
 stepFrames(10);
-assert(app.quest.state.stage === 'WAVE_2_CANTINA', `wave 1 cleared -> WAVE_2 (got ${app.quest.state.stage})`);
+assert(app.quest.state.stage === 'WAVE_2_SALOON', `wave 1 cleared -> WAVE_2 (got ${app.quest.state.stage})`);
 assert(app.audio.getPlayCount('trooper_defeat') > defeatVoicesBefore,
   'trooper defeat thud voice fires on wave clears');
 
@@ -432,8 +432,8 @@ stepFrames(10);
 assert(app.quest.state.stage === 'RETURN_TO_FORGE', `all waves cleared -> RETURN_TO_FORGE (got ${app.quest.state.stage})`);
 
 // Claim reward at the Forge via [E].
-app.mando.x = -22;
-app.mando.y = -24;
+app.hunter.x = -22;
+app.hunter.y = -24;
 const anvilBefore = app.audio.getPlayCount('forge_anvil');
 const rewardEvents = app.interact();
 assert(rewardEvents.some((e) => e.kind === 'reward'), 'E at Forge emits reward event');
@@ -442,7 +442,7 @@ assert(app.audio.getPlayCount('forge_anvil') === anvilBefore + 1,
 assert(app.quest.state.stage === 'COMPLETED', 'reward claim -> COMPLETED');
 assert(app.quest.state.credits >= FORGE_REWARD_CREDITS,
   `credits credited (>= ${FORGE_REWARD_CREDITS}, got ${app.quest.state.credits})`);
-assert(app.quest.state.beskarRank === 1, 'beskarRank incremented');
+assert(app.quest.state.titaniumRank === 1, 'titaniumRank incremented');
 assert(app.quest.state.bountyHuntUnlocked === true, 'replayable Bounty Hunt unlocked');
 
 // HUD final snapshot reflects ledger (push one frame to refresh the mirror).
@@ -450,8 +450,8 @@ app.pushHudFrame();
 const finalSnap = app.hud.getLastCombat();
 assert(finalSnap !== null && finalSnap.credits >= FORGE_REWARD_CREDITS,
   'HUD bounty panel mirrors credits ledger');
-assert(finalSnap !== null && finalSnap.beskarIngots === 1,
-  'HUD mirrors Beskar ingot count');
+assert(finalSnap !== null && finalSnap.titaniumIngots === 1,
+  'HUD mirrors Titanium ingot count');
 
 // ============================================================================
 // G. GAMEPAD EDGES
@@ -465,7 +465,7 @@ function fakePad(): GamepadSourceLike {
   return { buttons };
 }
 
-const app2 = new MandoApp(engine, null);
+const app2 = new HunterApp(engine, null);
 const pad = fakePad();
 app2.setGamepadSource(pad);
 
@@ -504,12 +504,12 @@ if (padBtns[GAMEPAD_BUTTON_INTERACT]) {
   padBtns[GAMEPAD_BUTTON_INTERACT].pressed = true;
   padBtns[GAMEPAD_BUTTON_INTERACT].value = 1;
 }
-app2.mando.x = -26;
-app2.mando.y = 16;
+app2.hunter.x = -26;
+app2.hunter.y = 16;
 const gpStageBefore = app2.quest.state.stage;
 for (let i = 0; i < 3; i++) app2.update(1 / 60);
 assert(gpStageBefore === 'CONTRACT_AVAILABLE' && app2.quest.state.stage === 'WAVE_1_PLAZA',
-  'gamepad X (X button) at Guild Hall accepts contract');
+  'gamepad X (X button) at Syndicate Hall accepts contract');
 app2.setGamepadSource(null);
 
 // ============================================================================

@@ -1,8 +1,8 @@
 /**
- * Mandalorian: Nevarro Frontier — Phase 2 Verification Suite (Spec 40 §4.1)
+ * Frontier Bounty: Dustport — Phase 2 Verification Suite (Spec 40 §4.1)
  *
  * Verifies:
- * 1. Town structure definitions (Central Plaza, Cantina, Guild Hall, Armorer's Forge,
+ * 1. Town structure definitions (Central Plaza, Saloon, Syndicate Hall, Alloy Foundry,
  *    Market Bazaar stalls, Vaporator spires, Durasteel Landing Pad).
  * 2. AABB and Cylinder collider generation for each building type.
  * 3. `getTownColliders` returns correct count and types of colliders.
@@ -10,9 +10,9 @@
  * 5. Physics integration with town structures (wall push-out, rooftop landing).
  */
 
-import { MandoPhysics, WALK_SPEED, SPRINT_SPEED } from '../src/MandoPhysics.ts';
+import { HunterPhysics, WALK_SPEED, SPRINT_SPEED } from '../src/HunterPhysics.ts';
 import {
-  createNevarroTown,
+  createDustportTown,
   getTownColliders,
   createTownSurfaceQuery,
   verifyTownColliders,
@@ -22,7 +22,7 @@ import {
   MARKET_STALL_CANOPY_HEIGHT,
   VAPORATOR_SPIRE_HEIGHT,
   LANDING_PAD_LIGHT_HEIGHT,
-} from '../src/NevarroTown.ts';
+} from '../src/DustportTown.ts';
 
 function assert(condition: unknown, message: string): void {
   if (!condition) {
@@ -30,7 +30,7 @@ function assert(condition: unknown, message: string): void {
   }
 }
 
-console.log('🧪 [Spec 40 Phase 2] Running NevarroTown Verification...');
+console.log('🧪 [Spec 40 Phase 2] Running DustportTown Verification...');
 
 // ============================================================================
 // TEST 1: Town Structure Constants
@@ -51,25 +51,25 @@ console.log('\n[TEST 1] Town Structure Constants');
 // ============================================================================
 console.log('\n[TEST 2] Town Structure Definitions');
 {
-  const town = createNevarroTown();
+  const town = createDustportTown();
 
   // Central Plaza
   assert(town.centralPlaza.id === 'central-plaza', `Expected plaza id = 'central-plaza'`);
   assert(town.centralPlaza.x === 0 && town.centralPlaza.y === 0, 'Plaza should be at origin');
   assert(town.centralPlaza.radius === PLAZA_MARKER_RADIUS, `Expected plaza radius = ${PLAZA_MARKER_RADIUS}`);
 
-  // The Cantina
-  assert(town.cantina.id === 'the-cantina', `Expected cantina id = 'the-cantina'`);
-  assert(town.cantina.x === 24 && town.cantina.y === 18, 'Cantina should be at (24, 18)');
-  assert(town.cantina.roofZ === 5.2, `Expected cantina roofZ = 5.2m, got ${town.cantina.roofZ}`);
+  // Frontier Saloon
+  assert(town.saloon.id === 'the-saloon', `Expected saloon id = 'the-saloon'`);
+  assert(town.saloon.x === 24 && town.saloon.y === 18, 'Saloon should be at (24, 18)');
+  assert(town.saloon.roofZ === 5.2, `Expected saloon roofZ = 5.2m, got ${town.saloon.roofZ}`);
 
-  // Bounty Hunters' Guild Hall
-  assert(town.guildHall.id === 'bounty-hunters-guild', `Expected guild id = 'bounty-hunters-guild'`);
-  assert(town.guildHall.x === -26 && town.guildHall.y === 16, 'Guild Hall should be at (-26, 16)');
-  assert(town.guildHall.roofZ === 6.5, `Expected guild roofZ = 6.5m, got ${town.guildHall.roofZ}`);
+  // Bounty Syndicate Hall
+  assert(town.syndicateHall.id === 'bounty-hunters-syndicate', `Expected syndicate id = 'bounty-hunters-syndicate'`);
+  assert(town.syndicateHall.x === -26 && town.syndicateHall.y === 16, 'Syndicate Hall should be at (-26, 16)');
+  assert(town.syndicateHall.roofZ === 6.5, `Expected syndicate roofZ = 6.5m, got ${town.syndicateHall.roofZ}`);
 
-  // Armorer's Forge
-  assert(town.armoryForge.id === 'armorer-forge', `Expected forge id = 'armorer-forge'`);
+  // Alloy Foundry
+  assert(town.armoryForge.id === 'foundry-forge', `Expected forge id = 'foundry-forge'`);
   assert(town.armoryForge.x === -22 && town.armoryForge.y === -24, 'Forge should be at (-22, -24)');
 
   // Market Stalls
@@ -95,10 +95,10 @@ console.log('\n[TEST 2] Town Structure Definitions');
 // ============================================================================
 console.log('\n[TEST 3] Collider Generation');
 {
-  const town = createNevarroTown();
+  const town = createDustportTown();
   const colliders = getTownColliders(town);
 
-  // Should have: 1 plaza + 1 cantina + 1 guild + 1 forge + 3 stalls + 3 spires + 1 pad = 11 colliders
+  // Should have: 1 plaza + 1 saloon + 1 syndicate + 1 forge + 3 stalls + 3 spires + 1 pad = 11 colliders
   assert(colliders.length === 11, `Expected 11 colliders, got ${colliders.length}`);
 
   // Count AABB vs Cylinder colliders
@@ -120,7 +120,7 @@ console.log('\n[TEST 3] Collider Generation');
     }
   }
 
-  // Expected: plaza (AABB) + cantina (cylinder) + guild (AABB) + forge (cylinder) + pad (cylinder) = 4 walkable
+  // Expected: plaza (AABB) + saloon (cylinder) + syndicate (AABB) + forge (cylinder) + pad (cylinder) = 4 walkable
   assert(walkableRoofCount === 4, `Expected 4 walkable rooftops, got ${walkableRoofCount}`);
   console.log(`  ✓ Generated ${aabbCount} AABB colliders and ${cylinderCount} cylinder colliders`);
 }
@@ -130,7 +130,7 @@ console.log('\n[TEST 3] Collider Generation');
 // ============================================================================
 console.log('\n[TEST 4] Surface Query Function');
 {
-  const town = createNevarroTown();
+  const town = createDustportTown();
   const query = createTownSurfaceQuery(town);
 
   // Test at origin (Central Plaza) - should return plaza elevation
@@ -138,15 +138,15 @@ console.log('\n[TEST 4] Surface Query Function');
   assert(result.floorZ === PLAZA_STONE_PAD_ELEVATION, `Plaza floorZ should be ${PLAZA_STONE_PAD_ELEVATION}, got ${result.floorZ}`);
   assert(result.structureId === 'central-plaza', `Expected structureId = 'central-plaza', got '${result.structureId}'`);
 
-  // Test at Cantina location (should return cantina roofZ)
+  // Test at Saloon location (should return saloon roofZ)
   result = query(24, 18, 0);
-  assert(result.floorZ === 5.2, `Cantina floorZ should be 5.2m, got ${result.floorZ}`);
-  assert(result.structureId === 'the-cantina', `Expected structureId = 'the-cantina', got '${result.structureId}'`);
+  assert(result.floorZ === 5.2, `Saloon floorZ should be 5.2m, got ${result.floorZ}`);
+  assert(result.structureId === 'the-saloon', `Expected structureId = 'the-saloon', got '${result.structureId}'`);
 
-  // Test at Guild Hall location (should return guild roofZ)
+  // Test at Syndicate Hall location (should return syndicate roofZ)
   result = query(-26, 16, 0);
-  assert(result.floorZ === 6.5, `Guild Hall floorZ should be 6.5m, got ${result.floorZ}`);
-  assert(result.structureId === 'bounty-hunters-guild', `Expected structureId = 'bounty-hunters-guild', got '${result.structureId}'`);
+  assert(result.floorZ === 6.5, `Syndicate Hall floorZ should be 6.5m, got ${result.floorZ}`);
+  assert(result.structureId === 'bounty-hunters-syndicate', `Expected structureId = 'bounty-hunters-syndicate', got '${result.structureId}'`);
 
   // Test at Landing Pad location (should return pad roofZ)
   result = query(58, -10, 0);
@@ -166,46 +166,46 @@ console.log('\n[TEST 4] Surface Query Function');
 // ============================================================================
 console.log('\n[TEST 5] Physics Integration with Town Structures');
 {
-  const town = createNevarroTown();
+  const town = createDustportTown();
   const colliders = getTownColliders(town);
 
-  // Test 1: Walk up to Guild Hall wall and verify push-out
-  const physics1 = new MandoPhysics({
+  // Test 1: Walk up to Syndicate Hall wall and verify push-out
+  const physics1 = new HunterPhysics({
     surfaceQuery: {
       colliders,
     },
   });
 
-  // Position Mando at the Guild Hall wall (x = -35.2, y = 16, trying to enter from left)
-  // Guild Hall AABB is: minX=-35, maxX=-17, minY=9, maxY=23
+  // Position Hunter at the Syndicate Hall wall (x = -35.2, y = 16, trying to enter from left)
+  // Syndicate Hall AABB is: minX=-35, maxX=-17, minY=9, maxY=23
   // With radius 0.45, expanded bounds are: minX=-35.45, maxX=-16.55
   physics1.setState({ x: -35.2, y: 16, z: 0, isGrounded: true });
   physics1.update(0.1, { forward: 1 }); // Try to move forward into the building
 
   const afterCollision1 = physics1.getState();
-  assert(afterCollision1.x < -35, `Should be stopped at Guild Hall wall (got x=${afterCollision1.x})`);
+  assert(afterCollision1.x < -35, `Should be stopped at Syndicate Hall wall (got x=${afterCollision1.x})`);
   assert(Math.abs(afterCollision1.vx) < 0.1, `Horizontal velocity should be near-zero after wall collision (got vx=${afterCollision1.vx})`);
 
-  // Test 2: Fly up to Cantina rooftop and land
-  const physics2 = new MandoPhysics({
+  // Test 2: Fly up to Saloon rooftop and land
+  const physics2 = new HunterPhysics({
     surfaceQuery: {
       colliders,
     },
   });
 
   physics2.setState({ x: 24, y: 18, z: 7.0, isGrounded: false, jetpackFuel: 100 });
-  // Drop toward roof - need enough steps for gravity to pull Mando down from z=7 to z=5.2
+  // Drop toward roof - need enough steps for gravity to pull Hunter down from z=7 to z=5.2
   for (let i = 0; i < 10; i++) {
     physics2.update(0.1, {});
   }
 
   const afterDrop = physics2.getState();
-  assert(afterDrop.z <= 5.3, `Should land on Cantina roof (z=${afterDrop.z})`);
+  assert(afterDrop.z <= 5.3, `Should land on Saloon roof (z=${afterDrop.z})`);
   assert(afterDrop.isGrounded, 'Should be grounded after landing on roof');
-  assert(afterDrop.standingOnStructureId === 'the-cantina', `Expected structureId = 'the-cantina', got '${afterDrop.standingOnStructureId}'`);
+  assert(afterDrop.standingOnStructureId === 'the-saloon', `Expected structureId = 'the-saloon', got '${afterDrop.standingOnStructureId}'`);
 
   // Test 3: Walk across Durasteel Landing Pad
-  const physics3 = new MandoPhysics({
+  const physics3 = new HunterPhysics({
     surfaceQuery: {
       colliders,
     },
@@ -229,11 +229,11 @@ console.log('\n[TEST 5] Physics Integration with Town Structures');
 // ============================================================================
 console.log('\n[TEST 6] Walkable Rooftop Verification');
 {
-  const town = createNevarroTown();
+  const town = createDustportTown();
   const colliders = getTownColliders(town);
 
-  // Test walking on Cantina roof (z = 5.2)
-  const physics1 = new MandoPhysics({
+  // Test walking on Saloon roof (z = 5.2)
+  const physics1 = new HunterPhysics({
     surfaceQuery: {
       colliders,
     },
@@ -244,31 +244,35 @@ console.log('\n[TEST 6] Walkable Rooftop Verification');
     physics1.update(1 / 60, { forward: 1, sprint: false });
   }
 
-  const onCantinaRoof = physics1.getState();
-  assert(onCantinaRoof.isGrounded, 'Should remain grounded on Cantina roof');
-  assert(Math.abs(onCantinaRoof.z - 5.2) < 1e-4, `Should stay at Cantina roof elevation (got ${onCantinaRoof.z})`);
-  assert(Math.abs(onCantinaRoof.speedRatio - 1.0) < 0.1, `Expected walk speed ratio ≈ 1.0, got ${onCantinaRoof.speedRatio.toFixed(2)}`);
+  const onSaloonRoof = physics1.getState();
+  assert(onSaloonRoof.isGrounded, 'Should remain grounded on Saloon roof');
+  assert(Math.abs(onSaloonRoof.z - 5.2) < 1e-4, `Should stay at Saloon roof elevation (got ${onSaloonRoof.z})`);
+  assert(Math.abs(onSaloonRoof.speedRatio - 1.0) < 0.1, `Expected walk speed ratio ≈ 1.0, got ${onSaloonRoof.speedRatio.toFixed(2)}`);
 
-  // Test walking on Guild Hall roof (z = 6.5)
-  const physics2 = new MandoPhysics({
+  // Test walking on Syndicate Hall roof (z = 6.5)
+  const physics2 = new HunterPhysics({
     surfaceQuery: {
       colliders,
     },
   });
 
-  // Start at center of Guild Hall (x=-26, y=16) with width=18, depth=14
+  // Start at center of Syndicate Hall (x=-26, y=16) with width=18, depth=14
   // Use very small movement to stay within bounds
   physics2.setState({ x: -26, y: 16, z: 6.5, isGrounded: true });
   for (let i = 0; i < 90; i++) {
     physics2.update(1 / 60, { forward: 0.2, strafe: 0.2 }); // Small movement
   }
 
-  const onGuildRoof = physics2.getState();
-  assert(onGuildRoof.isGrounded, 'Should remain grounded on Guild Hall roof');
-  assert(Math.abs(onGuildRoof.z - 6.5) < 1e-4, `Should stay at Guild Hall roof elevation (got ${onGuildRoof.z})`);
-  assert(Math.abs(onGuildRoof.speedRatio - SPRINT_SPEED / WALK_SPEED) < 0.15, `Expected sprint speed ratio ≈ ${SPRINT_SPEED / WALK_SPEED}, got ${onGuildRoof.speedRatio.toFixed(2)}`);
+  const onSyndicateRoof = physics2.getState();
+  assert(onSyndicateRoof.isGrounded, 'Should remain grounded on Syndicate Hall roof');
+  assert(Math.abs(onSyndicateRoof.z - 6.5) < 1e-4, `Should stay at Syndicate Hall roof elevation (got ${onSyndicateRoof.z})`);
+  // NOTE: since the input-magnitude scaling spec, non-sprint input drives the
+  // target at WALK_SPEED × |input|, so the expected ratio here is the input
+  // magnitude itself (hypot(0.2, 0.2) ≈ 0.283), not the sprint ratio.
+  const expectedRatio = Math.hypot(0.2, 0.2);
+  assert(Math.abs(onSyndicateRoof.speedRatio - expectedRatio) < 0.15, `Expected input-magnitude speed ratio ≈ ${expectedRatio.toFixed(3)}, got ${onSyndicateRoof.speedRatio.toFixed(2)}`);
 
-  console.log('  ✓ Walkable rooftops verified (Cantina roofZ=5.2m, Guild Hall roofZ=6.5m)');
+  console.log('  ✓ Walkable rooftops verified (Saloon roofZ=5.2m, Syndicate Hall roofZ=6.5m)');
 }
 
 // ============================================================================
@@ -276,11 +280,11 @@ console.log('\n[TEST 6] Walkable Rooftop Verification');
 // ============================================================================
 console.log('\n[TEST 7] Wall Collision with Non-Walkable Structures');
 {
-  const town = createNevarroTown();
+  const town = createDustportTown();
   const colliders = getTownColliders(town);
 
-  // Test hitting Armorer's Forge wall
-  const physics1 = new MandoPhysics({
+  // Test hitting Alloy Foundry wall
+  const physics1 = new HunterPhysics({
     surfaceQuery: {
       colliders,
     },
@@ -293,7 +297,7 @@ console.log('\n[TEST 7] Wall Collision with Non-Walkable Structures');
   assert(atForge.vx === 0, 'Should stop when hitting Forge wall');
 
   // Test vaporator spire collision
-  const physics2 = new MandoPhysics({
+  const physics2 = new HunterPhysics({
     surfaceQuery: {
       colliders,
     },
@@ -313,10 +317,10 @@ console.log('\n[TEST 7] Wall Collision with Non-Walkable Structures');
 // ============================================================================
 console.log('\n[TEST 8] verifyTownColliders Helper');
 {
-  const town = createNevarroTown();
+  const town = createDustportTown();
   assert(verifyTownColliders(town), 'verifyTownColliders should return true for valid town');
 
   console.log('  ✓ verifyTownColliders helper verified');
 }
 
-console.log('\n🎉 [Spec 40 Phase 2] All NevarroTown tests PASSED!');
+console.log('\n🎉 [Spec 40 Phase 2] All DustportTown tests PASSED!');
