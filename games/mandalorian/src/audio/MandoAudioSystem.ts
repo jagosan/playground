@@ -26,13 +26,20 @@
  * - TypeScript strict compliance (verbatimModuleSyntax, import type).
  */
 
-/** Canonical voice names used in the headless playback ledger. */
-export type MandoVoiceName =
+/** The five Spec 42 combat voices tracked by the canonical 5-key ledger. */
+export type MandoCombatVoiceName =
   | 'blaster_bolt'
   | 'beskar_deflect'
   | 'whistling_birds'
   | 'trooper_defeat'
   | 'forge_anvil';
+
+/**
+ * Canonical voice names playable through this system. `discovery_chime`
+ * (Spec 41 Phase 2 landmark discovery) is mirrored in the per-voice play
+ * counter map but deliberately kept out of the fixed 5-key combat ledger.
+ */
+export type MandoVoiceName = MandoCombatVoiceName | 'discovery_chime';
 
 /** Physics state subset the audio system may react to (jetpack hum hook). */
 export interface MandoAudioPhysicsState {
@@ -78,6 +85,12 @@ export const MANDO_AUDIO_VOICES = {
     inharmonicRatios: [1, 2.41, 3.76, 6.85],
     durationS: 0.9,
     strikeNoiseS: 0.02,
+  },
+  discovery_chime: {
+    kind: 'discovery-arpeggio',
+    partialsHz: [523.25, 659.26, 783.99],
+    staggerS: 0.12,
+    durationS: 0.65,
   },
 } as const;
 
@@ -133,8 +146,11 @@ export class MandoAudioSystem {
     return this._playCounts.get(voice) ?? 0;
   }
 
-  /** Snapshot of the full playback ledger. */
-  public getPlayLedger(): Record<MandoVoiceName, number> {
+  /**
+   * Snapshot of the five combat voices ledger (Spec 42). Discovery and other
+   * utility voices are counted via `getPlayCount(name)` but not in this map.
+   */
+  public getPlayLedger(): Record<MandoCombatVoiceName, number> {
     return {
       blaster_bolt: this.getPlayCount('blaster_bolt'),
       beskar_deflect: this.getPlayCount('beskar_deflect'),
@@ -359,6 +375,49 @@ export class MandoAudioSystem {
       osc.connect(pg).connect(env);
       osc.start(t0);
       osc.stop(t0 + spec.durationS + 0.02);
+    }
+  }
+
+  /**
+   * Landmark discovery chime (Spec 41 Phase 2): bright ascending three-bell
+   * arpeggio (C5 → E5 → G5) — staggered sine bells with fast attack and
+   * shimmering decay, no wall-clock timers.
+   */
+  playDiscoveryChime(): void {
+    this._record('discovery_chime');
+    const ctx = this._live();
+    if (!ctx || !this.sfxGain) return;
+    const t0 = ctx.currentTime;
+    const spec = MANDO_AUDIO_VOICES.discovery_chime;
+
+    const bellGains = [0.5, 0.42, 0.36];
+    for (let i = 0; i < spec.partialsHz.length; i++) {
+      const hz = spec.partialsHz[i];
+      if (hz === undefined) continue;
+      const start = t0 + i * spec.staggerS;
+
+      const env = ctx.createGain();
+      env.gain.setValueAtTime(1e-4, start);
+      env.gain.linearRampToValueAtTime(bellGains[i] ?? 0.3, start + 0.008);
+      env.gain.exponentialRampToValueAtTime(1e-3, start + spec.durationS);
+      env.connect(this.sfxGain);
+
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(hz, start);
+      osc.connect(env);
+      osc.start(start);
+      osc.stop(start + spec.durationS + 0.02);
+
+      // Soft octave-below doubling gives the bell a warm foundry body.
+      const sub = ctx.createOscillator();
+      sub.type = 'triangle';
+      sub.frequency.setValueAtTime(hz / 2, start);
+      const subGain = ctx.createGain();
+      subGain.gain.value = 0.25;
+      sub.connect(subGain).connect(env);
+      sub.start(start);
+      sub.stop(start + spec.durationS + 0.02);
     }
   }
 

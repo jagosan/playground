@@ -51,6 +51,11 @@ export interface MandoHUDData {
   isJetpacking: boolean;
   visitedLandmarks: Readonly<Set<string>>;
   landmarks: readonly { id: string; name: string }[];
+  /**
+   * Spec 41 Phase 2: transient discovery banner text
+   * (e.g. `DISCOVERED: THE CANTINA (1/5)`), or null/omitted to hide it.
+   */
+  discoveryText?: string | null;
 }
 
 type MandoHUDCallbacks = {
@@ -110,6 +115,8 @@ export class MandoHUD {
   private fuelBar: HTMLElement | null = null;
   private altitudeReadout: HTMLElement | null = null;
   private landmarkList: HTMLElement | null = null;
+  private landmarkTitleEl: HTMLElement | null = null;
+  private discoveryBannerEl: HTMLElement | null = null;
   private jetpackBtn: HTMLElement | null = null;
   private viewBtn: HTMLElement | null = null;
   private callbacks?: MandoHUDCallbacks;
@@ -205,12 +212,18 @@ export class MandoHUD {
 
     const title = document.createElement('h3');
     title.textContent = 'Landmarks';
+    this.landmarkTitleEl = title;
 
     this.landmarkList = document.createElement('ul');
 
     container.appendChild(title);
     container.appendChild(this.landmarkList);
     this.root.appendChild(container);
+
+    // Spec 41 Phase 2 — transient landmark discovery banner (center-top).
+    this.discoveryBannerEl = document.createElement('div');
+    this.discoveryBannerEl.className = 'mando-discovery-banner is-hidden';
+    this.root.appendChild(this.discoveryBannerEl);
   }
 
   private createControlsHint(): void {
@@ -419,8 +432,13 @@ export class MandoHUD {
       }
     }
 
-    // Update landmark checklist
+    // Update landmark checklist (+ X/N counter, Spec 41 Phase 2).
     if (this.landmarkList && data.landmarks.length > 0) {
+      if (this.landmarkTitleEl) {
+        this.landmarkTitleEl.textContent =
+          `Landmarks — ${data.visitedLandmarks.size}/${data.landmarks.length}`;
+      }
+
       this.landmarkList.innerHTML = '';
 
       for (const landmark of data.landmarks) {
@@ -432,6 +450,15 @@ export class MandoHUD {
         }
 
         this.landmarkList.appendChild(li);
+      }
+    }
+
+    // Spec 41 Phase 2 — transient discovery banner banner (`DISCOVERED: …`).
+    if (this.discoveryBannerEl) {
+      const bannerText = data.discoveryText ?? null;
+      this.discoveryBannerEl.classList.toggle('is-hidden', bannerText === null);
+      if (bannerText !== null) {
+        this.discoveryBannerEl.textContent = bannerText;
       }
     }
 
@@ -522,6 +549,8 @@ export class MandoHUD {
     this.fuelBar = null;
     this.altitudeReadout = null;
     this.landmarkList = null;
+    this.landmarkTitleEl = null;
+    this.discoveryBannerEl = null;
     this.jetpackBtn = null;
     this.viewBtn = null;
     this.reticle = null;

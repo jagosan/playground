@@ -394,6 +394,29 @@
   display: none;
 }
 
+/* Spec 41 Phase 2 — landmark discovery banner (center-top, gold). */
+.mando-discovery-banner {
+  position: absolute;
+  left: 50%;
+  top: 12%;
+  transform: translateX(-50%);
+  padding: 10px 24px;
+  background: rgba(69, 47, 18, 0.88);
+  border: 1px solid #d4a017;
+  border-radius: 6px;
+  color: #f5d67b;
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  pointer-events: none;
+  white-space: nowrap;
+  text-shadow: 0 0 12px rgba(212, 160, 23, 0.55);
+}
+
+.mando-discovery-banner.is-hidden {
+  display: none;
+}
+
 /* Combat touch cluster sits above the utility cluster on the right. */
 .mando-combat-cluster {
   bottom: 100px;

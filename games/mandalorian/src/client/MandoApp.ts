@@ -1,6 +1,7 @@
 /**
  * Mandalorian: Nevarro Frontier — Main Application & Combat Wiring
- * (Spec 41 Phase 1 bootstrap, extended by Spec 42 Phase 4 / TASK-PLAY-089d).
+ * (Spec 41 Phase 1 bootstrap + Phase 2 core loop/chase camera/landmark
+ * discovery, extended by Spec 42 Phase 4 / TASK-PLAY-089d).
  *
  * `MandoApp` owns the Babylon scene and wires the complete Spec 42 combat
  * stack into one frame loop:
@@ -8,6 +9,11 @@
  *   Controls  → LMB / F / Gamepad RT / Touch [🔥 FIRE]     → fireBlaster()
  *               Q    / Gamepad LB / Touch [✨ BIRDS]        → launchWhistlingBirds()
  *               E    / Gamepad X  / Touch [🤝 INTERACT]     → quest.tryInteract()
+ *               V    / HUD [🎥 VIEW]                        → cycleCameraPreset()
+ *               U                                           → toggle HUD
+ *               mouse drag / pointer lock                   → camera orbit
+ *   Camera    → spring-damped third-person chase (presets chase/wide/close)
+ *   Discovery → per-tick `NEVARRO_LANDMARKS` proximity sweep → chime + banner
  *   HUD       → center reticle (amber hover / white hitmarker),
  *               bottom-left Beskar+HP bars & birds charge, top-right bounty
  *               wave tracker, enemy counter, credits/ingots.
@@ -18,6 +24,7 @@
  *   can be constructed headless with `new MandoApp(new NullEngine(), null)`
  *   and driven frame-by-frame via `update(dt)` in smoke suites. Every
  *   window/document/navigator touch is feature-guarded.
+ * - Simulation `dt` is hard-clamped to `MAX_FRAME_DT_S` (0.05 s).
  * - TypeScript strict compliance (verbatimModuleSyntax, import type,
  *   noUncheckedIndexedAccess).
  */
@@ -27,7 +34,11 @@ import type { Engine } from '@babylonjs/core/Engines/engine';
 import { FreeCamera } from '@babylonjs/core/Cameras/freeCamera.js';
 import { Vector3 } from '@babylonjs/core/Maths/math.vector.js';
 
-import { NevarroWorldScene, groundAt } from '../world/NevarroWorldScene.ts';
+import {
+  NevarroWorldScene,
+  NEVARRO_LANDMARKS,
+  groundAt,
+} from '../world/NevarroWorldScene.ts';
 import {
   createNevarroTown,
   createTownSurfaceQuery,
@@ -89,10 +100,137 @@ export const HITMARKER_DURATION_S = 0.15;
 export const RETICLE_HOVER_ANGLE_MARGIN_RAD = 0.02;
 /** Muzzle offset ahead of Mando's feet along facing (meters). */
 export const MUZZLE_FORWARD_OFFSET_M = 0.6;
-/** Chase camera distance behind Mando (meters). */
-export const CHASE_DISTANCE_M = 9;
-/** Chase camera height above Mando (meters). */
-export const CHASE_HEIGHT_M = 5;
+
+// ----------------------------------------------------------------------------
+// Third-person chase camera (Spec 41 §3 Phase 2)
+// ----------------------------------------------------------------------------
+
+/** Camera orbit orbit-pitch clamp (radians, physics z-up convention). */
+export const CAMERA_PITCH_MIN_RAD = -0.6;
+export const CAMERA_PITCH_MAX_RAD = 1.1;
+/** Camera look-at height above Mando's feet: shoulder/torso line (meters). */
+export const CAMERA_TARGET_HEIGHT_M = 1.55;
+/** Look sensitivity in radians per pixel of mouse drag / pointer-lock delta. */
+export const CAMERA_LOOK_SENSITIVITY = 0.0042;
+/** Exponential spring rate (1/s) for camera position follow. */
+export const CAMERA_FOLLOW_LAMBDA = 9;
+/** Exponential spring rate (1/s) for look-target follow (tighter). */
+export const CAMERA_TARGET_LAMBDA = 16;
+/** Minimum camera clearance above the procedural ground (meters). */
+export const CAMERA_GROUND_CLEARANCE_M = 0.4;
+/** How long a landmark discovery banner stays on the HUD (seconds). */
+export const DISCOVERY_BANNER_DURATION_S = 3.5;
+/** Hard simulation delta clamp (Spec 41 Phase 2): dt <= 0.05 s. */
+export const MAX_FRAME_DT_S = 0.05;
+
+/** The three Spec 41 chase-camera presets, cycled by `[V]` / `[VIEW]`. */
+export type CameraPresetName = 'chase' | 'wide' | 'close';
+
+/** Chase-camera preset: orbit radius + base pitch offset. */
+export interface CameraPreset {
+  /** Camera distance from the shoulder target (meters). */
+  distanceM: number;
+  /** Base orbit pitch above the horizontal plane (radians). */
+  pitchRad: number;
+}
+
+/** Canonical preset parameter table (Spec 41 §3 Phase 2). */
+export const CAMERA_PRESETS: Record<CameraPresetName, CameraPreset> = {
+  chase: { distanceM: 6.5, pitchRad: 0.28 },
+  wide: { distanceM: 11.0, pitchRad: 0.36 },
+  close: { distanceM: 3.8, pitchRad: 0.18 },
+};
+
+/** Preset cycle order for `[V]` / `[VIEW]`. */
+export const CAMERA_PRESET_ORDER: readonly CameraPresetName[] = [
+  'chase',
+  'wide',
+  'close',
+];
+
+/** Clamp an orbit pitch into `[-0.6, 1.1]` rad. */
+export function clampCameraPitch(pitchRad: number): number {
+  if (!Number.isFinite(pitchRad)) return 0;
+  return Math.min(CAMERA_PITCH_MAX_RAD, Math.max(CAMERA_PITCH_MIN_RAD, pitchRad));
+}
+
+/** Next preset in the `[V]` cycle: chase → wide → close → chase. */
+export function nextCameraPreset(current: CameraPresetName): CameraPresetName {
+  const idx = CAMERA_PRESET_ORDER.indexOf(current);
+  const next = CAMERA_PRESET_ORDER[(idx + 1) % CAMERA_PRESET_ORDER.length];
+  return next ?? 'chase';
+}
+
+/**
+ * Frame-rate-independent exponential spring ease factor in [0, 1]:
+ * `1 − e^(−λ·dt)`. Returns 0 for non-positive dt/lambda.
+ */
+export function springEase(lambda: number, dt: number): number {
+  if (!(dt > 0) || !(lambda > 0)) return 0;
+  return 1 - Math.exp(-lambda * dt);
+}
+
+/** Desired chase-camera pose in physics coords (x,y lateral, z up). */
+export interface ChaseCameraPose {
+  position: { x: number; y: number; z: number };
+  target: { x: number; y: number; z: number };
+}
+
+/**
+ * Pure chase-camera pose solver: the camera sits `distanceM` from the
+ * shoulder target at orbit `yaw` (same convention as `heading`) and orbit
+ * `pitch` (clamped), i.e. behind-and-above Mando by default.
+ */
+export function computeChaseCameraPose(
+  pos: { x: number; y: number; z: number },
+  yaw: number,
+  pitchRad: number,
+  preset: CameraPreset,
+): ChaseCameraPose {
+  const p = clampCameraPitch(pitchRad);
+  const horiz = preset.distanceM * Math.cos(p);
+  const vert = preset.distanceM * Math.sin(p);
+  const targetZ = pos.z + CAMERA_TARGET_HEIGHT_M;
+  return {
+    position: {
+      x: pos.x - horiz * Math.cos(yaw),
+      y: pos.y - horiz * Math.sin(yaw),
+      z: targetZ + vert,
+    },
+    target: { x: pos.x, y: pos.y, z: targetZ },
+  };
+}
+
+// ----------------------------------------------------------------------------
+// Landmark discovery tracker (Spec 41 §3 Phase 2)
+// ----------------------------------------------------------------------------
+
+/** Proximity-relevant subset of a `NEVARRO_LANDMARKS` registry entry. */
+export interface LandmarkProximityLike {
+  id: string;
+  name: string;
+  x: number;
+  y: number;
+  radius: number;
+}
+
+/**
+ * Pure discovery test: the first not-yet-visited landmark whose capture
+ * circle contains `pos`, or null. Distance is measured in the physics x/y
+ * plane so altitude (jetpack flight) never blocks discovery.
+ */
+export function findUndiscoveredLandmarkAt(
+  pos: { x: number; y: number },
+  landmarks: readonly LandmarkProximityLike[],
+  visited: ReadonlySet<string>,
+): LandmarkProximityLike | null {
+  for (const lm of landmarks) {
+    if (visited.has(lm.id)) continue;
+    const d = Math.hypot(pos.x - lm.x, pos.y - lm.y);
+    if (d <= lm.radius) return lm;
+  }
+  return null;
+}
 /**
  * Muzzle height above feet (meters). Held near the enemy hit-sphere plane:
  * `stepBlasterBolts` tests the swept segment against enemy hit spheres
@@ -201,9 +339,6 @@ export function computeInteractPrompt(
 // APPLICATION
 // ============================================================================
 
-const EMPTY_LANDMARKS: readonly { id: string; name: string }[] = [];
-const EMPTY_SET: Readonly<Set<string>> = new Set<string>();
-
 /**
  * Mandalorian application shell. Owns the Babylon scene, the procedural
  * Nevarro world, the Spec 42 combat/quest stack, HUD, audio, and input.
@@ -247,11 +382,26 @@ export class MandoApp {
   public nextBoltId = 1;
   public nextBirdId = 1;
 
+  /** Active chase-camera preset (Spec 41 Phase 2), cycled with `[V]`. */
+  public cameraPreset: CameraPresetName = 'chase';
+  /** Camera orbit yaw in the physics x/y plane (radians). */
+  public cameraYaw: number;
+  /** Camera orbit pitch (radians), clamped to `[-0.6, 1.1]`. */
+  public cameraPitch = CAMERA_PRESETS.chase.pitchRad;
+
+  /** Ids of landmarks already discovered this session (`X/5` tracker). */
+  public readonly visitedLandmarks = new Set<string>();
+
   /** Most recent frame's quest events (diagnostics/tests). */
   public lastFrameQuestEvents: QuestEvent[] = [];
 
   private _hitmarkerTimer = 0;
-  private readonly _camTarget = new Vector3(0, 0, 0);
+  private _camSmooth: Vector3;
+  private _camTargetSmooth: Vector3;
+  private readonly _camBabylonTarget = new Vector3(0, 0, 0);
+  private _camInitialized = false;
+  private _discoveryBannerTimer = 0;
+  private _discoveryBannerText: string | null = null;
   private readonly _keys = new Set<string>();
   private _gamepadPrev: GamepadEdges = { fire: false, birds: false, interact: false };
   private _gamepadOverride: GamepadSourceLike | null = null;
@@ -284,9 +434,33 @@ export class MandoApp {
       respawnPosition: { x: -14, y: 14, z: this.mando.z },
     });
 
+    // Orbit yaw starts locked in behind Mando's facing; the chase-camera
+    // smooth state self-initializes on the first `updateChaseCamera` call.
+    this.cameraYaw = this.mando.heading;
+    const initialPose = computeChaseCameraPose(
+      this.mando,
+      this.cameraYaw,
+      this.cameraPitch,
+      CAMERA_PRESETS[this.cameraPreset],
+    );
+    this._camSmooth = new Vector3(
+      initialPose.position.x,
+      initialPose.position.y,
+      initialPose.position.z,
+    );
+    this._camTargetSmooth = new Vector3(
+      initialPose.target.x,
+      initialPose.target.y,
+      initialPose.target.z,
+    );
+
     this.camera = new FreeCamera(
       'mando-chase-cam',
-      new Vector3(this.mando.x, this.mando.z + CHASE_HEIGHT_M, this.mando.y - 1),
+      new Vector3(
+        initialPose.position.x,
+        initialPose.position.z,
+        initialPose.position.y,
+      ),
       this.scene,
     );
     this.camera.minZ = 0.1;
@@ -318,7 +492,8 @@ export class MandoApp {
         this.interact();
       },
       onViewToggle: () => {
-        this.hud.toggleVisibility();
+        // Spec 41 Phase 2: [VIEW] cycles the chase-camera presets.
+        this.cycleCameraPreset();
       },
     });
 
@@ -327,7 +502,7 @@ export class MandoApp {
     if (canvas) {
       this.attachInputHandlers(canvas);
     }
-    this.syncAvatar();
+    this.syncAvatar(1 / 60);
     this.pushHudFrame();
   }
 
@@ -335,7 +510,11 @@ export class MandoApp {
   // INPUT WIRING
   // ==========================================================================
 
-  /** Attach keyboard + mouse listeners. Idempotent; browser-only. */
+  /**
+   * Attach keyboard + mouse listeners (Spec 41 Phase 2 camera orbit:
+   * drag-look with either button, optional double-click pointer lock).
+   * Idempotent; browser-only.
+   */
   public attachInputHandlers(canvas: HTMLCanvasElement): void {
     if (typeof window === 'undefined' || this._detachInput !== null) return;
 
@@ -345,8 +524,36 @@ export class MandoApp {
     const onKeyUp = (e: KeyboardEvent): void => {
       this.handleKey(e.code, false);
     };
+
+    let dragging = false;
+    let lastX = 0;
+    let lastY = 0;
     const onMouseDown = (e: MouseEvent): void => {
       if (e.button === 0) this.fire();
+      dragging = true;
+      lastX = e.clientX;
+      lastY = e.clientY;
+    };
+    const isPointerLocked = (): boolean =>
+      typeof document !== 'undefined' && document.pointerLockElement === canvas;
+    const onMouseMove = (e: MouseEvent): void => {
+      if (isPointerLocked()) {
+        this.applyLookDelta(e.movementX, e.movementY);
+        return;
+      }
+      if (!dragging) return;
+      this.applyLookDelta(e.clientX - lastX, e.clientY - lastY);
+      lastX = e.clientX;
+      lastY = e.clientY;
+    };
+    const onMouseUp = (): void => {
+      dragging = false;
+    };
+    const onDblClick = (e: Event): void => {
+      e.preventDefault();
+      if (typeof canvas.requestPointerLock === 'function') {
+        void canvas.requestPointerLock();
+      }
     };
     const onContextMenu = (e: Event): void => {
       e.preventDefault();
@@ -354,20 +561,27 @@ export class MandoApp {
 
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('mouseup', onMouseUp);
     canvas.addEventListener('mousedown', onMouseDown);
+    canvas.addEventListener('dblclick', onDblClick);
     canvas.addEventListener('contextmenu', onContextMenu);
 
     this._detachInput = () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mouseup', onMouseUp);
       canvas.removeEventListener('mousedown', onMouseDown);
+      canvas.removeEventListener('dblclick', onDblClick);
       canvas.removeEventListener('contextmenu', onContextMenu);
     };
   }
 
   /**
-   * Map a keyboard code to a combat action (edge on keydown):
-   * F fire, Q birds, E interact, V toggle HUD. WASD/Space feed movement.
+   * Map a keyboard code to an action (edge on keydown):
+   * F fire, Q birds, E interact, V cycle camera preset, U toggle HUD.
+   * WASD/Space feed movement.
    */
   public handleKey(code: string, down: boolean): void {
     if (down) {
@@ -376,7 +590,8 @@ export class MandoApp {
       if (code === 'KeyF') this.fire();
       else if (code === 'KeyQ') this.launchBirds();
       else if (code === 'KeyE') this.interact();
-      else if (code === 'KeyV') this.hud.toggleVisibility();
+      else if (code === 'KeyV') this.cycleCameraPreset();
+      else if (code === 'KeyU') this.hud.toggleVisibility();
     } else {
       this._keys.delete(code);
     }
@@ -422,6 +637,123 @@ export class MandoApp {
     };
     this._gamepadPrev = { fire, birds, interact };
     return edges;
+  }
+
+  // ==========================================================================
+  // CHASE CAMERA & LANDMARK DISCOVERY (Spec 41 §3 Phase 2)
+  // ==========================================================================
+
+  /**
+   * Apply a raw mouse look delta (pixels) to the camera orbit: dragging
+   * right orbits the camera around Mando to the left (yaw decreases) and
+   * dragging up raises the camera (pitch increases, clamped to
+   * `[-0.6, 1.1]` rad). Headless-testable — no DOM required.
+   */
+  public applyLookDelta(dxPx: number, dyPx: number): void {
+    const dx = Number.isFinite(dxPx) ? dxPx : 0;
+    const dy = Number.isFinite(dyPx) ? dyPx : 0;
+    this.cameraYaw -= dx * CAMERA_LOOK_SENSITIVITY;
+    this.cameraPitch = clampCameraPitch(this.cameraPitch - dy * CAMERA_LOOK_SENSITIVITY);
+  }
+
+  /**
+   * Advance to the next chase-camera preset (chase → wide → close → chase),
+   * resetting the orbit pitch to the preset's base offset. Bound to `[V]`
+   * and the HUD `[🎥 VIEW]` button. Returns the newly-active preset name.
+   */
+  public cycleCameraPreset(): CameraPresetName {
+    this.cameraPreset = nextCameraPreset(this.cameraPreset);
+    this.cameraPitch = CAMERA_PRESETS[this.cameraPreset].pitchRad;
+    return this.cameraPreset;
+  }
+
+  /** Number of landmarks discovered so far (`X` in the `X/5` tracker). */
+  public get discoveredCount(): number {
+    return this.visitedLandmarks.size;
+  }
+
+  /** Active discovery banner text, or null when no banner is showing. */
+  public get discoveryBannerText(): string | null {
+    return this._discoveryBannerTimer > 0 ? this._discoveryBannerText : null;
+  }
+
+  /**
+   * Mark a landmark discovered: records the visit, fires the audio chime,
+   * and raises the `DISCOVERED: <NAME>` HUD banner. Idempotent per id.
+   */
+  public discoverLandmark(landmark: LandmarkProximityLike): boolean {
+    if (this.visitedLandmarks.has(landmark.id)) return false;
+    this.visitedLandmarks.add(landmark.id);
+    this._discoveryBannerText = `DISCOVERED: ${landmark.name.toUpperCase()} (${this.visitedLandmarks.size}/${NEVARRO_LANDMARKS.length})`;
+    this._discoveryBannerTimer = DISCOVERY_BANNER_DURATION_S;
+    this.audio.playDiscoveryChime();
+    return true;
+  }
+
+  /**
+   * Per-tick landmark proximity sweep against `NEVARRO_LANDMARKS`.
+   * Returns the landmark newly discovered this tick, if any.
+   */
+  public tickLandmarkDiscovery(): LandmarkProximityLike | null {
+    const found = findUndiscoveredLandmarkAt(
+      this.mando,
+      NEVARRO_LANDMARKS,
+      this.visitedLandmarks,
+    );
+    if (found === null) return null;
+    this.discoverLandmark(found);
+    return found;
+  }
+
+  /**
+   * Spring-damped chase camera: exponentially eases the camera position and
+   * look target toward `computeChaseCameraPose`, clamped above the terrain.
+   */
+  private updateChaseCamera(dt: number): void {
+    const preset = CAMERA_PRESETS[this.cameraPreset];
+    const pose = computeChaseCameraPose(
+      this.mando,
+      this.cameraYaw,
+      this.cameraPitch,
+      preset,
+    );
+
+    const groundZ =
+      this.surfaceQuery(pose.position.x, pose.position.y, 120).floorZ +
+      CAMERA_GROUND_CLEARANCE_M;
+    const desiredZ = Math.max(pose.position.z, groundZ);
+
+    if (!this._camInitialized) {
+      this._camSmooth.set(pose.position.x, pose.position.y, desiredZ);
+      this._camTargetSmooth.set(
+        pose.target.x,
+        pose.target.y,
+        pose.target.z,
+      );
+      this._camInitialized = true;
+    } else {
+      const a = springEase(CAMERA_FOLLOW_LAMBDA, dt);
+      const at = springEase(CAMERA_TARGET_LAMBDA, dt);
+      this._camSmooth.x += (pose.position.x - this._camSmooth.x) * a;
+      this._camSmooth.y += (pose.position.y - this._camSmooth.y) * a;
+      this._camSmooth.z += (desiredZ - this._camSmooth.z) * a;
+      this._camTargetSmooth.x += (pose.target.x - this._camTargetSmooth.x) * at;
+      this._camTargetSmooth.y += (pose.target.y - this._camTargetSmooth.y) * at;
+      this._camTargetSmooth.z += (pose.target.z - this._camTargetSmooth.z) * at;
+    }
+
+    // Physics (x, y, z-up) → Babylon (x, z-up-as-Y, y): camera position.
+    this.camera.position.set(
+      this._camSmooth.x,
+      this._camSmooth.z,
+      this._camSmooth.y,
+    );
+    this._camBabylonTarget.set(
+      this._camTargetSmooth.x,
+      this._camTargetSmooth.z,
+      this._camTargetSmooth.y,
+    );
+    this.camera.setTarget(this._camBabylonTarget);
   }
 
   // ==========================================================================
@@ -526,8 +858,9 @@ export class MandoApp {
       jetpackFuel: this.mando.jetpackFuel,
       altitudeM: Math.max(0, this.mando.z - groundAt(this.mando.x, this.mando.y)),
       isJetpacking: this.mando.isJetpacking,
-      visitedLandmarks: EMPTY_SET,
-      landmarks: EMPTY_LANDMARKS,
+      visitedLandmarks: this.visitedLandmarks,
+      landmarks: NEVARRO_LANDMARKS,
+      discoveryText: this.discoveryBannerText,
     };
 
     const combatData: MandoCombatHudData = {
@@ -563,7 +896,7 @@ export class MandoApp {
    */
   public update(dt: number): void {
     if (!(dt > 0) || !Number.isFinite(dt)) return;
-    const step = Math.min(dt, 0.1);
+    const step = Math.min(dt, MAX_FRAME_DT_S);
     this.gameTime += step;
 
     // 1. Gamepad edges (keyboard/mouse/touch act directly via handlers).
@@ -582,7 +915,7 @@ export class MandoApp {
         (this._keys.has('KeyA') || this._keys.has('ArrowLeft') ? 1 : 0),
       sprint: this._keys.has('ShiftLeft') || this._keys.has('ShiftRight'),
       jetpack: this._keys.has('Space'),
-      cameraYaw: 0,
+      cameraYaw: this.cameraYaw,
     };
     this.mando = stepMandoPhysics(
       this.mando,
@@ -658,8 +991,14 @@ export class MandoApp {
     this.lastFrameQuestEvents = questEvents;
     if (questEvents.length > 0) this.handleQuestEvents(questEvents);
 
-    // 7. Avatar sync + HUD push.
-    this.syncAvatar();
+    // 7. Landmark discovery sweep + discovery-banner decay (Spec 41 Phase 2).
+    this.tickLandmarkDiscovery();
+    if (this._discoveryBannerTimer > 0) {
+      this._discoveryBannerTimer = Math.max(0, this._discoveryBannerTimer - step);
+    }
+
+    // 8. Avatar sync + spring chase camera + HUD push.
+    this.syncAvatar(step);
     if (this._hitmarkerTimer > 0) {
       this._hitmarkerTimer = Math.max(0, this._hitmarkerTimer - step);
     }
@@ -667,28 +1006,20 @@ export class MandoApp {
   }
 
   /** Mirror physics state onto the avatar rig (physics z-up → Babylon Y-up). */
-  private syncAvatar(): void {
+  private syncAvatar(dt: number): void {
     // Coordinate mapping: MandoPhysics (x,y,z) with z vertical -> Babylon (x,z,y).
     this.avatar.root.position.set(this.mando.x, this.mando.z, this.mando.y);
     this.avatar.root.rotation.y = this.mando.heading;
-    this.avatar.update(this.mando, this.peekFrameDt());
+    this.avatar.update(this.mando, dt);
 
-    // Chase camera: trails Mando along facing, slightly elevated.
-    const ch = Math.cos(this.mando.heading);
-    const sh = Math.sin(this.mando.heading);
-    this.camera.position.set(
-      this.mando.x - CHASE_DISTANCE_M * ch,
-      this.mando.z + CHASE_HEIGHT_M,
-      this.mando.y - CHASE_DISTANCE_M * sh,
-    );
-    this._camTarget.set(this.mando.x, this.mando.z + 1.0, this.mando.y);
-    this.camera.setTarget(this._camTarget);
+    // Third-person spring-damped chase camera (Spec 41 Phase 2).
+    this.updateChaseCamera(dt);
   }
 
   /** Frame delta helper for avatar animation (engine clock when running). */
   private peekFrameDt(): number {
     const ms = this.engine.getDeltaTime();
-    return Number.isFinite(ms) && ms > 0 ? Math.min(ms / 1000, 0.1) : 1 / 60;
+    return Number.isFinite(ms) && ms > 0 ? Math.min(ms / 1000, MAX_FRAME_DT_S) : 1 / 60;
   }
 
   /**
