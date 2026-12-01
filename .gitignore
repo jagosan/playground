@@ -34,3 +34,7 @@ dist/
 # Hermes
 .hermes/
 
+# Spec 43: local unpushed Godson theme overlays (never commit trademarked reskins)
+games/mandalorian/local-theme.override.json
+*.local-theme.json
+
