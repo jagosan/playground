@@ -7,6 +7,7 @@ import { ProximitySystem } from './systems/ProximitySystem';
 import { QuestManager } from './systems/QuestManager';
 import { HUD } from './ui/HUD';
 import { LunarFrontierOverlay } from './ui/LunarFrontierOverlay';
+import { FrontierBountyOverlay } from './ui/FrontierBountyOverlay';
 import { MoonBuggyScene } from './minigames/moon-buggy/MoonBuggyScene';
 import { Moonbuggy2Scene } from './minigames/moonbuggy2/Moonbuggy2Scene';
 
@@ -93,6 +94,7 @@ function bootstrap(): void {
   let currentMinigame: MoonBuggyScene | Moonbuggy2Scene | null = null;
   let inMinigame = false;
   let lunarOverlay: LunarFrontierOverlay | null = null;
+  let frontierOverlay: FrontierBountyOverlay | null = null;
 
   // Equipment interaction trigger ('E' key)
   window.addEventListener('keydown', (e) => {
@@ -148,6 +150,18 @@ function bootstrap(): void {
       }
       sceneManager.stop();
       lunarOverlay = new LunarFrontierOverlay(eventBus);
+    } else if (minigameId === 'frontier-bounty') {
+      inMinigame = true;
+      if (hud) {
+        hud.destroy();
+        hud = null;
+      }
+      if (player) {
+        player.destroy();
+        player = null;
+      }
+      sceneManager.stop();
+      frontierOverlay = new FrontierBountyOverlay(eventBus);
     }
   });
 
@@ -165,6 +179,12 @@ function bootstrap(): void {
     if (lunarOverlay) {
       lunarOverlay.destroy();
       lunarOverlay = null;
+    }
+
+    // Clean up frontier bounty overlay
+    if (frontierOverlay) {
+      frontierOverlay.destroy();
+      frontierOverlay = null;
     }
 
     // Restore lobby scene
@@ -206,11 +226,23 @@ function bootstrap(): void {
   // Auto-launch minigame if specified in URL query (e.g. ?game=moonbuggy2)
   const urlParams = new URLSearchParams(window.location.search);
   const targetGame = urlParams.get('game');
-  if (targetGame === 'moonbuggy2' || targetGame === 'moon-buggy' || targetGame === 'lunar-frontier') {
+  if (
+    targetGame === 'moonbuggy2' ||
+    targetGame === 'moon-buggy' ||
+    targetGame === 'lunar-frontier' ||
+    targetGame === 'frontier-bounty'
+  ) {
     eventBus.emit('TRANSITION_TO_MINIGAME', {
       minigameId: targetGame,
       equipmentId: 'direct_url',
-      name: targetGame === 'moonbuggy2' ? 'Moonbuggy 2' : targetGame === 'lunar-frontier' ? 'Lunar Frontier' : 'Moon Buggy',
+      name:
+        targetGame === 'moonbuggy2'
+          ? 'Moonbuggy 2'
+          : targetGame === 'lunar-frontier'
+            ? 'Lunar Frontier'
+            : targetGame === 'frontier-bounty'
+              ? 'Frontier Bounty: Dustport'
+              : 'Moon Buggy',
     });
   }
 }

@@ -382,5 +382,104 @@ export function createDefaultPlaygroundEquipment(): EquipmentConfig[] {
     mesh: lunarFrontierGroup,
   });
 
+  // 7. Frontier Bounty: Dustport (Spec 41 Browser Client Portal)
+  // Chrome-silver / amber retro arcade console with twin rocket-pack nozzles.
+  const frontierGroup = new THREE.Group();
+
+  // Plinth base
+  const fbPlinth = new THREE.Mesh(
+    new THREE.BoxGeometry(1.7, 0.25, 1.0),
+    new THREE.MeshLambertMaterial({ color: 0x1c1917 }) // Dark gunmetal base
+  );
+  fbPlinth.position.y = 0.125;
+  fbPlinth.receiveShadow = true;
+  frontierGroup.add(fbPlinth);
+
+  // Arcade cabinet cabinet body (brushed chrome silver)
+  const fbCabinet = new THREE.Mesh(
+    new THREE.BoxGeometry(1.4, 1.9, 0.8),
+    new THREE.MeshStandardMaterial({ color: 0xb7bec4, metalness: 0.85, roughness: 0.25 })
+  );
+  fbCabinet.position.y = 1.2;
+  fbCabinet.castShadow = true;
+  frontierGroup.add(fbCabinet);
+
+  // Amber glowing CRT screen (tilted back like a classic cabinet)
+  const fbScreen = new THREE.Mesh(
+    new THREE.BoxGeometry(1.1, 0.85, 0.06),
+    new THREE.MeshLambertMaterial({ color: 0xf59e0b, emissive: 0x92400e })
+  );
+  fbScreen.position.set(0, 1.6, 0.44);
+  fbScreen.rotation.x = -0.22;
+  frontierGroup.add(fbScreen);
+
+  // Marquee light bar across the top (amber)
+  const fbMarquee = new THREE.Mesh(
+    new THREE.BoxGeometry(1.5, 0.3, 0.55),
+    new THREE.MeshLambertMaterial({ color: 0xfbbf24, emissive: 0x78350f })
+  );
+  fbMarquee.position.y = 2.3;
+  fbMarquee.castShadow = true;
+  frontierGroup.add(fbMarquee);
+
+  // Control deck: joystick (red ball) + two amber fire buttons
+  const fbStickStick = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.035, 0.035, 0.3),
+    new THREE.MeshLambertMaterial({ color: 0x57534e })
+  );
+  fbStickStick.position.set(-0.35, 0.95, 0.3);
+  frontierGroup.add(fbStickStick);
+
+  const fbStickBall = new THREE.Mesh(
+    new THREE.SphereGeometry(0.09, 12, 12),
+    new THREE.MeshLambertMaterial({ color: 0xef4444 })
+  );
+  fbStickBall.position.set(-0.35, 1.12, 0.3);
+  frontierGroup.add(fbStickBall);
+
+  const fbButtonGeom = new THREE.CylinderGeometry(0.07, 0.07, 0.05, 12);
+  [[0.2, 0.32], [0.45, 0.26]].forEach(([bx, bz]) => {
+    const btn = new THREE.Mesh(fbButtonGeom, new THREE.MeshLambertMaterial({ color: 0xf59e0b }));
+    btn.position.set(bx, 0.9, bz);
+    frontierGroup.add(btn);
+  });
+
+  // Twin rocket-pack nozzles crowning the cabinet (Dustport jetpack motif)
+  const fbNozzleGeom = new THREE.CylinderGeometry(0.11, 0.16, 0.35, 10);
+  const fbNozzleMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.9, roughness: 0.3 });
+  [-0.35, 0.35].forEach((nx) => {
+    const nozzle = new THREE.Mesh(fbNozzleGeom, fbNozzleMat);
+    nozzle.position.set(nx, 2.62, -0.15);
+    nozzle.castShadow = true;
+    frontierGroup.add(nozzle);
+
+    const flame = new THREE.Mesh(
+      new THREE.ConeGeometry(0.1, 0.3, 10),
+      new THREE.MeshLambertMaterial({ color: 0xfbbf24, emissive: 0x92400e })
+    );
+    flame.position.set(nx, 2.92, -0.15);
+    frontierGroup.add(flame);
+  });
+
+  // Amber halo ring around the interaction zone
+  const fbHalo = new THREE.Mesh(
+    new THREE.TorusGeometry(1.1, 0.035, 12, 64),
+    new THREE.MeshStandardMaterial({ color: 0xf59e0b, emissive: 0xb45309, metalness: 0.6, roughness: 0.3 })
+  );
+  fbHalo.position.y = 0.06;
+  fbHalo.rotation.x = Math.PI / 2;
+  frontierGroup.add(fbHalo);
+
+  frontierGroup.position.set(0, 0, -16);
+  equipment.push({
+    id: 'eq_frontier_bounty',
+    name: 'Frontier Bounty: Dustport (Spec 41)',
+    description: 'Chrome-silver & amber arcade portal to the Dustport frontier town: jetpack flight, saloon bounties, and 5 landmark runs (:5175).',
+    minigameId: 'frontier-bounty',
+    position: [0, 0, -16],
+    interactionRadius: 4.5,
+    mesh: frontierGroup,
+  });
+
   return equipment;
 }

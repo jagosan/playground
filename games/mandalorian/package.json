@@ -7,11 +7,12 @@
   "scripts": {
     "client": "vite --host 0.0.0.0 --port 5175",
     "dev": "vite --host 0.0.0.0 --port 5175",
-    "build": "tsc --noEmit",
+    "build": "tsc --noEmit && vite build",
     "preview": "vite preview --port 5175",
     "test": "npx tsx tests/verify-hunter-physics.ts && npx tsx tests/verify-frontier-theme.ts && npx tsx tests/verify-godson-override.ts && npx tsx scripts/smoke-input-arbiter.ts",
     "smoke": "npx tsx scripts/smoke-frontier-m1.ts",
     "smoke:browser": "npx tsx scripts/smoke-frontier-browser.ts",
+    "smoke:browser:phase4": "npx tsx scripts/smoke-frontier-browser-phase4.ts",
     "smoke:input": "npx tsx scripts/smoke-input-arbiter.ts"
   },
   "dependencies": {
