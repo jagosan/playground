@@ -1,36 +1,43 @@
 /**
  * HunterTouchControls — mobile virtual dual-stick + action overlay
- * (Spec 41 §3 Phase 3 / TASK-PLAY-088c — the generic-skin module for the
- * spec's `MandoTouchControls.ts` deliverable, per the Spec 43 IP hygiene
- * rename convention).
+ * (Spec 41 §3 Phase 3 / TASK-PLAY-088c, upgraded by Spec 44 §2.1–2.2 /
+ * TASK-PLAY-091a: differential drag look → floating dynamic right virtual
+ * stick with the continuous angular-velocity law + complete action cluster).
  *
  * Layout (full-viewport overlay, `touch-action: none` everywhere):
  *
  *   ┌────────────────────────────┬────────────────────────────┐
- *   │  LEFT LOOK/MOVE ZONE 50%   │   RIGHT LOOK ZONE 50%      │
- *   │  (floating thumbstick:     │   (drag to orbit camera;   │
- *   │   base appears at contact) │    buttons claim first)    │
+ *   │  LEFT MOVE STICK 50%       │   RIGHT LOOK STICK 50%     │
+ *   │  (floating base at         │   (floating base at        │
+ *   │   contact point)           │    contact; buttons claim  │
+ *   │                            │    first — see below)      │
  *   ├────────────────────────────┼────────────────────────────┤
- *   │  (move stick contact)      │  [🎥 VIEW]   [🚀 JET-hold]  │
+ *   │  (move stick contact)      │ [🔥][✨] [🤝][⚡] [🚀][🎥][👁️] │
  *   └────────────────────────────┴────────────────────────────┘
  *
- * Behaviour contract:
+ * Behaviour contract (Spec 44 §2.1):
  * - Auto-activates on touch devices ({@link isTouchDevice}) or via the
  *   `?touch=1` query flag ({@link touchModeRequested}).
  * - Left half: floating virtual thumbstick → camera-relative forward/strafe
  *   through the shared touch radial deadzone.
- * - Right half: look zone — drag deltas stream to `onLookDelta` in virtual
- *   mouse pixels (same units as mouse drag-look).
- * - Action buttons ([🚀 JET] hold, [🎥 VIEW] tap) claim pointer contact
- *   BEFORE look-zone routing (with `buttonClaimSlopPx` slop), so a thumb
- *   landing on JET never also twitches the camera.
+ * - Right half: floating dynamic LOOK stick anchored at the contact point.
+ *   Deflection beyond `LOOK_DEADZONE_PX` maps through the Continuous Angular
+ *   Velocity Law (`lookVelocityFromOffset`) to yaw/pitch rates capped at
+ *   2.4 / 1.8 rad/s. Rates zero INSTANTLY on release (no coast); the nub
+ *   visual springs back to center via a damped spring (k=260, c=20) that is
+ *   pure afterglow — it never re-claims the `'touch'` input source.
+ * - Action buttons ([🔥 FIRE], [✨ BIRDS], [⚡ RUN] sprint toggle,
+ *   [🤝 USE] interact, [🚀 JET] hold, [🎥 VIEW], [👁️ UI]) claim pointer
+ *   contact BEFORE look-stick routing (with `buttonClaimSlopPx` slop), so a
+ *   thumb landing on any button never also orbits the camera.
  * - Active-contact semantics: `onContactChange(true)` fires only while a
- *   finger is down — stick return-to-center animation is passive afterglow
- *   and must not keep claiming the `'touch'` input source.
+ *   finger is down — stick return animations are passive afterglow and must
+ *   not keep claiming the `'touch'` input source.
  *
  * NullEngine-safe: every DOM touch is feature-guarded; constructed with a
  * null/absent container the class is pure state — smoke suites drive it via
- * the `zonePointerDown/Move/Up` + `pressJetButton()` programmatic API.
+ * the `pointerDown/pointerMove/pointerUp` + `pressActionButton`/
+ * `releaseActionButton` (+ legacy `pressJetButton`/`pressViewButton`) API.
  *
  * TypeScript strict compliance (verbatimModuleSyntax / import type /
  * noUncheckedIndexedAccess-safe indexed access).
@@ -45,11 +52,29 @@ import {
 // PURE HELPERS (headless-testable)
 // ============================================================================
 
-/** Max thumbstick throw radius in CSS pixels (Spec 41 Phase 3 overlay). */
+/** Max move-thumbstick throw radius in CSS pixels (Spec 41 Phase 3). */
 export const STICK_MAX_RADIUS_PX = 64;
 
 /** Default pointer-claim slop margin for action buttons (pixels). */
 export const BUTTON_CLAIM_SLOP_PX = 6;
+
+/** Right look-stick inner deadzone radius (Spec 44 §2.1): px ≤ 8 → zero. */
+export const LOOK_DEADZONE_PX = 8;
+
+/** Right look-stick outer radial clamp radius (Spec 44 §2.1). */
+export const LOOK_MAX_RADIUS_PX = 54;
+
+/** Right look-stick max yaw rate at full throw (rad/s, Spec 44 §2.1). */
+export const LOOK_MAX_YAW_RATE_RAD_S = 2.4;
+
+/** Right look-stick max pitch rate at full throw (rad/s, Spec 44 §2.1). */
+export const LOOK_MAX_PITCH_RATE_RAD_S = 1.8;
+
+/** Look-nub return spring stiffness (Spec 44 §2.1 damped spring k). */
+export const NUB_SPRING_K = 260;
+
+/** Look-nub return spring damping (Spec 44 §2.1 damped spring c). */
+export const NUB_SPRING_C = 20;
 
 /** Axis-aligned rectangle in viewport coordinates. */
 export interface TouchButtonRect {
@@ -63,6 +88,14 @@ export interface TouchButtonRect {
 export interface StickVector {
   forward: number;
   strafe: number;
+}
+
+/** Right look-stick angular velocity output (rad/s). */
+export interface LookVelocity {
+  /** Camera yaw rate (+1 = orbit like dragging right on screen). */
+  yaw: number;
+  /** Camera pitch rate (+1 = look up, matching drag-up semantics). */
+  pitch: number;
 }
 
 /**
@@ -84,6 +117,75 @@ export function stickVectorFromOffset(
   const clampedY = dist > r ? (dy / dist) * r : dy;
   const dz = applyRadialDeadzone(clampedX / r, clampedY / r, TOUCH_MOVE_DEADZONE);
   return { forward: -dz.y, strafe: dz.x };
+}
+
+/**
+ * Continuous Angular Velocity Law for the floating right look stick
+ * (Spec 44 §2.1). For deflection d = (dx, dy) and r = ‖d‖:
+ *
+ *   r ≤ R_dead                       → ω = (0, 0)
+ *   r_norm = clamp((min(r,R_max) − R_dead) / (R_max − R_dead), 0, 1)
+ *   ω_yaw   =  (dx / r) · r_norm · Ω_max,yaw      (Ω_max,yaw   = 2.4 rad/s)
+ *   ω_pitch = −(dy / r) · r_norm · Ω_max,pitch    (Ω_max,pitch = 1.8 rad/s)
+ *
+ * Screen y grows downward, so the negation makes pushing the stick UP look
+ * UP (positive pitch), matching mouse drag-up semantics in `HunterApp`.
+ * Continuous in r across the clamp boundary (r_norm saturates at 1).
+ */
+export function lookVelocityFromOffset(
+  dxPx: number,
+  dyPx: number,
+  deadzonePx: number = LOOK_DEADZONE_PX,
+  maxRadiusPx: number = LOOK_MAX_RADIUS_PX,
+  maxYawRadS: number = LOOK_MAX_YAW_RATE_RAD_S,
+  maxPitchRadS: number = LOOK_MAX_PITCH_RATE_RAD_S,
+): LookVelocity {
+  const dx = Number.isFinite(dxPx) ? dxPx : 0;
+  const dy = Number.isFinite(dyPx) ? dyPx : 0;
+  const rDead = Math.max(0, Number.isFinite(deadzonePx) ? deadzonePx : LOOK_DEADZONE_PX);
+  const rMax = Math.max(rDead + 1e-9, Number.isFinite(maxRadiusPx) ? maxRadiusPx : LOOK_MAX_RADIUS_PX);
+  const r = Math.hypot(dx, dy);
+  if (r <= rDead || r === 0) return { yaw: 0, pitch: 0 };
+  const rNorm = Math.min(1, Math.max(0, (Math.min(r, rMax) - rDead) / (rMax - rDead)));
+  const ux = dx / r;
+  const uy = dy / r;
+  return {
+    yaw: ux * rNorm * maxYawRadS,
+    pitch: -uy * rNorm * maxPitchRadS,
+  };
+}
+
+/** One damped-spring integration result (position + velocity). */
+export interface SpringState {
+  pos: number;
+  vel: number;
+}
+
+/**
+ * Semi-implicit Euler damped-spring step toward `target`
+ * (Spec 44 §2.1 nub return: k = 260, c = 20, ζ = c / (2√k) ≈ 0.62 →
+ * underdamped single settle). Pure + NaN-safe; snaps to the target once
+ * both |target − pos| and |vel| fall under 1e-4 so animations terminate.
+ */
+export function dampedSpringStep(
+  pos: number,
+  vel: number,
+  target: number,
+  k: number = NUB_SPRING_K,
+  c: number = NUB_SPRING_C,
+  dt: number = 1 / 60,
+): SpringState {
+  const p = Number.isFinite(pos) ? pos : target;
+  const v = Number.isFinite(vel) ? vel : 0;
+  if (!(dt > 0) || !Number.isFinite(dt)) return { pos: p, vel: v };
+  const accel = k * (target - p) - c * v;
+  let nextVel = v + accel * dt;
+  let nextPos = p + nextVel * dt;
+  if (Math.abs(target - nextPos) < 1e-4 && Math.abs(nextVel) < 1e-4) {
+    nextPos = target;
+    nextVel = 0;
+  }
+  return { pos: nextPos, vel: nextVel };
 }
 
 /**
@@ -134,15 +236,38 @@ export function touchModeRequested(search?: string): boolean {
 // CALLBACKS / OPTIONS
 // ============================================================================
 
+/** The complete Spec 44 §2.2 touch action cluster button identities. */
+export const TOUCH_ACTION_NAMES = [
+  'fire',
+  'birds',
+  'jet',
+  'sprint',
+  'interact',
+  'view',
+  'ui',
+] as const;
+
+export type TouchActionName = (typeof TOUCH_ACTION_NAMES)[number];
+
 export interface HunterTouchControlsCallbacks {
   /** Left thumbstick state changed (camera-relative axes, deadzoned). */
   onMove?: (forward: number, strafe: number) => void;
-  /** Right look-zone drag delta in virtual mouse pixels. */
-  onLookDelta?: (dxPx: number, dyPx: number) => void;
+  /** Right look-stick angular velocity changed (rad/s) — zero on release. */
+  onLookVelocity?: (yawRadPerS: number, pitchRadPerS: number) => void;
   /** [🚀 JET] hold state changed. */
   onJetpackHold?: (held: boolean) => void;
   /** [🎥 VIEW] tapped (tap edge, not hold). */
   onViewPress?: () => void;
+  /** [🔥 FIRE] pressed (immediate edge; hold tracked via `fireHeld`). */
+  onFirePress?: () => void;
+  /** [✨ BIRDS] tapped (missile salvo edge). */
+  onBirdsPress?: () => void;
+  /** [⚡ RUN] tapped — sprint latch toggled to the new state. */
+  onSprintToggle?: (latched: boolean) => void;
+  /** [🤝 USE] tapped (quest interact edge). */
+  onInteractPress?: () => void;
+  /** [👁️ UI] tapped (HUD visibility toggle edge; app owns visibility). */
+  onUiToggle?: () => void;
   /** True while at least one finger is down on the overlay. */
   onContactChange?: (active: boolean) => void;
 }
@@ -150,11 +275,15 @@ export interface HunterTouchControlsCallbacks {
 export interface HunterTouchControlsOptions {
   /** Overlay mount container. Null/absent → headless state-only mode. */
   container?: HTMLElement | null;
-  /** Thumbstick throw radius (CSS px). */
+  /** Move thumbstick throw radius (CSS px). */
   stickMaxRadiusPx?: number;
   /** Action-button claim slop (CSS px). */
   buttonClaimSlopPx?: number;
-  /** Multiplier applied to raw look-zone pixel deltas (sensitivity). */
+  /** Right look-stick inner deadzone radius (CSS px). */
+  lookDeadzonePx?: number;
+  /** Right look-stick outer radial clamp radius (CSS px). */
+  lookMaxRadiusPx?: number;
+  /** Multiplier applied to the right-stick angular rates (sensitivity). */
   lookSensitivity?: number;
 }
 
@@ -163,6 +292,9 @@ export interface HunterTouchControlsOptions {
 // ============================================================================
 
 type ZoneMode = 'move' | 'look';
+
+/** What a pointer-down was claimed by: a zone or a named action button. */
+export type PointerClaim = ZoneMode | TouchActionName;
 
 interface ActivePointer {
   id: number;
@@ -174,13 +306,16 @@ interface ActivePointer {
 }
 
 /**
- * Mobile overlay driving the Spec 41 Phase 3 touch requirements. Works in
- * two modes: DOM (container provided + browser globals present) and pure
- * headless state (drive `zonePointerDown/Move/Up`, `pressJetButton`, etc.).
+ * Mobile overlay driving the Spec 44 §2.1–2.2 dual-stick + action cluster.
+ * Works in two modes: DOM (container provided + browser globals present) and
+ * pure headless state (drive `pointerDown/pointerMove/pointerUp`,
+ * `pressActionButton`, etc.).
  */
 export class HunterTouchControls {
   public readonly stickMaxRadiusPx: number;
   public readonly buttonClaimSlopPx: number;
+  public readonly lookDeadzonePx: number;
+  public readonly lookMaxRadiusPx: number;
   public readonly lookSensitivity: number;
 
   private readonly callbacks: HunterTouchControlsCallbacks;
@@ -188,13 +323,18 @@ export class HunterTouchControls {
   private overlay: HTMLElement | null = null;
   private stickBase: HTMLElement | null = null;
   private stickKnob: HTMLElement | null = null;
-  private jetBtn: HTMLElement | null = null;
-  private viewBtn: HTMLElement | null = null;
+  private lookBase: HTMLElement | null = null;
+  private lookNub: HTMLElement | null = null;
+  private readonly actionBtns = new Map<TouchActionName, HTMLElement>();
   private detachDom: (() => void) | null = null;
+  private nubRafHandle: number | null = null;
 
   private readonly pointers = new Map<number, ActivePointer>();
   private _move: StickVector = { forward: 0, strafe: 0 };
+  private _lookVelocity: LookVelocity = { yaw: 0, pitch: 0 };
   private _jetHeld = false;
+  private _fireHeld = false;
+  private _sprintLatched = false;
   private _contact = false;
   private _disposed = false;
 
@@ -210,6 +350,14 @@ export class HunterTouchControls {
       options.buttonClaimSlopPx !== undefined
         ? options.buttonClaimSlopPx
         : BUTTON_CLAIM_SLOP_PX;
+    this.lookDeadzonePx =
+      options.lookDeadzonePx !== undefined && Number.isFinite(options.lookDeadzonePx)
+        ? Math.max(0, options.lookDeadzonePx)
+        : LOOK_DEADZONE_PX;
+    this.lookMaxRadiusPx =
+      options.lookMaxRadiusPx !== undefined && options.lookMaxRadiusPx > this.lookDeadzonePx
+        ? options.lookMaxRadiusPx
+        : LOOK_MAX_RADIUS_PX;
     this.lookSensitivity =
       options.lookSensitivity !== undefined && Number.isFinite(options.lookSensitivity)
         ? options.lookSensitivity
@@ -236,9 +384,24 @@ export class HunterTouchControls {
     return this._move;
   }
 
+  /** Current right look-stick angular velocity (rad/s; zero when released). */
+  public get lookVelocity(): LookVelocity {
+    return this._lookVelocity;
+  }
+
   /** True while [🚀 JET] is held down. */
   public get jetpackHeld(): boolean {
     return this._jetHeld;
+  }
+
+  /** True while [🔥 FIRE] is held down (tap also fires immediately). */
+  public get fireHeld(): boolean {
+    return this._fireHeld;
+  }
+
+  /** True while the [⚡ RUN] sprint latch is engaged (tap-to-toggle). */
+  public get sprintLatched(): boolean {
+    return this._sprintLatched;
   }
 
   /** True while at least one finger is in contact with the overlay. */
@@ -246,7 +409,7 @@ export class HunterTouchControls {
     return this._contact;
   }
 
-  /** Number of fingers currently tracked. */
+  /** Number of fingers currently tracked in the stick zones. */
   public get activePointerCount(): number {
     return this.pointers.size;
   }
@@ -257,11 +420,11 @@ export class HunterTouchControls {
 
   /**
    * Route a pointer-down at viewport (x, y). When `buttonRects` are given,
-   * action buttons claim contact first (within `buttonClaimSlopPx` slop):
-   * a hit on the jet button starts the jetpack hold, a hit on the view
-   * button emits `onViewPress`, and neither falls through to the look zone.
-   * Otherwise the point routes by screen half: left → move stick, right →
-   * look zone. Returns the claimed mode (or 'jet'/'view'/null).
+   * action buttons claim contact FIRST (within `buttonClaimSlopPx` slop):
+   * a hit dispatches the button's press behavior (fire edge, jet hold,
+   * sprint toggle, …) and never falls through to the look stick. Otherwise
+   * the point routes by screen half: left → move stick, right → floating
+   * look stick. Returns the claimed zone or button name.
    */
   public pointerDown(
     id: number,
@@ -269,18 +432,14 @@ export class HunterTouchControls {
     y: number,
     buttonRects?: ReadonlyArray<[string, TouchButtonRect]>,
     viewportWidth?: number,
-  ): 'move' | 'look' | 'jet' | 'view' | null {
+  ): PointerClaim | null {
     if (this._disposed) return null;
 
     if (buttonRects && buttonRects.length > 0) {
       const hit = hitTestActionButtons(x, y, buttonRects, this.buttonClaimSlopPx);
-      if (hit === 'jet') {
-        this.pressJetButton();
-        return 'jet';
-      }
-      if (hit === 'view') {
-        this.pressViewButton();
-        return 'view';
+      if (hit !== null && isTouchActionName(hit)) {
+        this.pressActionButton(hit);
+        return hit;
       }
     }
 
@@ -299,11 +458,20 @@ export class HunterTouchControls {
     if (mode === 'move') {
       this.applyStickFromOrigin(id);
       this.positionStickVisual(x, y);
+    } else {
+      // Floating look stick: origin anchored at contact, velocity starts 0
+      // (deflection is zero at the anchor point).
+      this.applyLookFromOrigin(id);
+      this.positionLookVisual(x, y);
+      this.stopNubSpring();
     }
     return mode;
   }
 
-  /** Feed a pointer-move; move stick recomputes, look zone streams deltas. */
+  /**
+   * Feed a pointer-move; the move stick recomputes, the look stick
+   * re-evaluates the angular velocity law from the anchor origin.
+   */
   public pointerMove(id: number, x: number, y: number): void {
     if (this._disposed) return;
     const p = this.pointers.get(id);
@@ -314,17 +482,18 @@ export class HunterTouchControls {
       this.applyStickFromOrigin(id);
       this.positionKnobVisual(p);
     } else {
-      const dx = (x - p.lastX) * this.lookSensitivity;
-      const dy = (y - p.lastY) * this.lookSensitivity;
       p.lastX = x;
       p.lastY = y;
-      if ((dx !== 0 || dy !== 0) && this.callbacks.onLookDelta) {
-        this.callbacks.onLookDelta(dx, dy);
-      }
+      this.applyLookFromOrigin(id);
+      this.positionLookKnobVisual(p);
     }
   }
 
-  /** Release a pointer: stick returns to center, contact count decays. */
+  /**
+   * Release a pointer: move stick returns to center, look-stick rates zero
+   * INSTANTLY (no residual coast), contact count decays. The nub visual
+   * springs back passively (never re-claims 'touch').
+   */
   public pointerUp(id: number): void {
     if (this._disposed) return;
     const p = this.pointers.get(id);
@@ -333,8 +502,69 @@ export class HunterTouchControls {
     if (p.mode === 'move') {
       this.applyStickFromOrigin(id); // recompute from remaining move pointers
       this.positionStickVisual(null, null);
+    } else {
+      this.applyLookFromOrigin(id); // recompute from remaining look fingers
+      if (this.nubDeflected(p)) this.startNubSpring(p);
+      this.positionLookVisual(null, null);
     }
     if (this.pointers.size === 0) this.setContact(false);
+  }
+
+  /**
+   * Dispatch an action-button press by name (headless + DOM listeners share
+   * this entry point). Fire emits an immediate edge and raises the hold;
+   * sprint toggles the latch; jet raises the hold; taps emit single edges.
+   */
+  public pressActionButton(name: TouchActionName): void {
+    if (this._disposed) return;
+    switch (name) {
+      case 'fire':
+        this.callbacks.onFirePress?.();
+        if (!this._fireHeld) this._fireHeld = true;
+        this.setContact(true);
+        this.markButtonActive('fire', true);
+        break;
+      case 'birds':
+        this.callbacks.onBirdsPress?.();
+        break;
+      case 'jet':
+        this.pressJetButton();
+        break;
+      case 'sprint': {
+        const next = !this._sprintLatched;
+        this._sprintLatched = next;
+        this.callbacks.onSprintToggle?.(next);
+        this.markButtonActive('sprint', next);
+        break;
+      }
+      case 'interact':
+        this.callbacks.onInteractPress?.();
+        break;
+      case 'view':
+        this.pressViewButton();
+        break;
+      case 'ui':
+        this.callbacks.onUiToggle?.();
+        break;
+    }
+  }
+
+  /** Release an action-button hold (fire/jet). Tap buttons are no-ops. */
+  public releaseActionButton(name: TouchActionName): void {
+    if (this._disposed) return;
+    switch (name) {
+      case 'fire':
+        if (!this._fireHeld) return;
+        this._fireHeld = false;
+        this.markButtonActive('fire', false);
+        if (this.pointers.size === 0) this.setContact(false);
+        break;
+      case 'jet':
+        this.releaseJetButton();
+        break;
+      default:
+        break;
+    }
   }
 
   /** Start holding [🚀 JET] (edge to the app: jetpack ignition). */
@@ -343,6 +573,7 @@ export class HunterTouchControls {
     this._jetHeld = true;
     this.setContact(true);
     this.callbacks.onJetpackHold?.(true);
+    this.markButtonActive('jet', true);
   }
 
   /** Release [🚀 JET]. */
@@ -350,6 +581,7 @@ export class HunterTouchControls {
     if (this._disposed || !this._jetHeld) return;
     this._jetHeld = false;
     this.callbacks.onJetpackHold?.(false);
+    this.markButtonActive('jet', false);
     if (this.pointers.size === 0) this.setContact(false);
   }
 
@@ -366,10 +598,14 @@ export class HunterTouchControls {
   public dispose(): void {
     if (this._disposed) return;
     this._disposed = true;
+    this.stopNubSpring();
     if (this._jetHeld) {
       this._jetHeld = false;
       this.callbacks.onJetpackHold?.(false);
     }
+    this._fireHeld = false;
+    this._sprintLatched = false;
+    this._lookVelocity = { yaw: 0, pitch: 0 };
     if (this.pointers.size > 0) {
       this.pointers.clear();
       this.setContact(false);
@@ -384,8 +620,9 @@ export class HunterTouchControls {
     this.overlay = null;
     this.stickBase = null;
     this.stickKnob = null;
-    this.jetBtn = null;
-    this.viewBtn = null;
+    this.lookBase = null;
+    this.lookNub = null;
+    this.actionBtns.clear();
   }
 
   // --------------------------------------------------------------------------
@@ -393,7 +630,8 @@ export class HunterTouchControls {
   // --------------------------------------------------------------------------
 
   private setContact(active: boolean): void {
-    const next = active || this.pointers.size > 0 || this._jetHeld;
+    const next =
+      active || this.pointers.size > 0 || this._jetHeld || this._fireHeld;
     if (next === this._contact) return;
     this._contact = next;
     this.callbacks.onContactChange?.(next);
@@ -418,6 +656,43 @@ export class HunterTouchControls {
     this.callbacks.onMove?.(forward, strafe);
   }
 
+  /**
+   * Recompute the right look-stick angular velocity from any surviving
+   * 'look' pointers via the Continuous Angular Velocity Law. With no look
+   * fingers the rates zero INSTANTLY and the zero edge is emitted.
+   */
+  private applyLookFromOrigin(_id: number): void {
+    let yaw = 0;
+    let pitch = 0;
+    for (const p of this.pointers.values()) {
+      if (p.mode !== 'look') continue;
+      const v = lookVelocityFromOffset(
+        p.lastX - p.originX,
+        p.lastY - p.originY,
+        this.lookDeadzonePx,
+        this.lookMaxRadiusPx,
+      );
+      yaw = v.yaw;
+      pitch = v.pitch;
+    }
+    yaw *= this.lookSensitivity;
+    pitch *= this.lookSensitivity;
+    if (yaw === this._lookVelocity.yaw && pitch === this._lookVelocity.pitch) return;
+    this._lookVelocity = { yaw, pitch };
+    this.callbacks.onLookVelocity?.(yaw, pitch);
+  }
+
+  private markButtonActive(name: TouchActionName, active: boolean): void {
+    const btn = this.actionBtns.get(name);
+    if (!btn || typeof btn.classList === 'undefined') return;
+    if (active) btn.classList.add('is-active');
+    else btn.classList.remove('is-active');
+  }
+
+  private nubDeflected(p: ActivePointer): boolean {
+    return Math.hypot(p.lastX - p.originX, p.lastY - p.originY) > 0.5;
+  }
+
   // -- DOM construction / wiring ---------------------------------------------
 
   private buildDom(): void {
@@ -427,87 +702,105 @@ export class HunterTouchControls {
     overlay.id = 'frontier-touch-controls';
     overlay.className = 'frontier-touch-overlay';
     overlay.setAttribute('aria-hidden', 'true');
+    overlay.style.touchAction = 'none';
 
     const stickBase = document.createElement('div');
     stickBase.className = 'frontier-touch-stick-base';
     const stickKnob = document.createElement('div');
     stickBase.appendChild(stickKnob);
 
-    const jetBtn = document.createElement('button');
-    jetBtn.className = 'frontier-touch-action-btn frontier-touch-jet-btn';
-    jetBtn.textContent = '[🚀 JET]';
-    jetBtn.setAttribute('aria-label', 'Hold to ignite jetpack');
+    const lookBase = document.createElement('div');
+    lookBase.className = 'frontier-touch-look-base';
+    const lookNub = document.createElement('div');
+    lookBase.appendChild(lookNub);
 
-    const viewBtn = document.createElement('button');
-    viewBtn.className = 'frontier-touch-action-btn frontier-touch-view-btn';
-    viewBtn.textContent = '[🎥 VIEW]';
-    viewBtn.setAttribute('aria-label', 'Cycle camera view preset');
+    // Spec 44 §2.2 action cluster: id / label / aria-label per button.
+    const buttonSpecs: Array<[TouchActionName, string, string, string]> = [
+      ['fire', 'btn-touch-fire', '[\u{1F525} FIRE]', 'Fire blaster'],
+      ['birds', 'btn-touch-birds', '[\u2728 BIRDS]', 'Launch micro-missile salvo'],
+      ['sprint', 'btn-touch-sprint', '[\u26A1 RUN]', 'Toggle sprint'],
+      ['interact', 'btn-touch-interact', '[\u{1F91D} USE]', 'Interact / quest'],
+      ['jet', 'btn-touch-jet', '[\u{1F680} JET]', 'Hold to ignite jetpack'],
+      ['view', 'btn-touch-view', '[\u{1F3A5} VIEW]', 'Cycle camera view preset'],
+      ['ui', 'btn-touch-ui', '[\u{1F440} UI]', 'Toggle HUD visibility'],
+    ];
 
     overlay.appendChild(stickBase);
-    overlay.appendChild(jetBtn);
-    overlay.appendChild(viewBtn);
+    overlay.appendChild(lookBase);
+    for (const [name, id, label, aria] of buttonSpecs) {
+      const btn = document.createElement('button');
+      btn.id = id;
+      btn.className = `frontier-touch-action-btn frontier-touch-${name}-btn`;
+      btn.textContent = label;
+      btn.setAttribute('aria-label', aria);
+      overlay.appendChild(btn);
+      this.actionBtns.set(name, btn);
+    }
     this.container.appendChild(overlay);
 
     this.overlay = overlay;
     this.stickBase = stickBase;
     this.stickKnob = stickKnob;
-    this.jetBtn = jetBtn;
-    this.viewBtn = viewBtn;
+    this.lookBase = lookBase;
+    this.lookNub = lookNub;
 
     // --- button listeners (claim first via stopPropagation + rects) ---------
-    const jetDown = (e: Event): void => {
-      e.preventDefault();
-      e.stopPropagation();
-      this.pressJetButton();
-    };
-    const jetUp = (e: Event): void => {
-      e.preventDefault();
-      e.stopPropagation();
-      this.releaseJetButton();
-    };
-    const viewTap = (e: Event): void => {
-      e.preventDefault();
-      e.stopPropagation();
-      this.pressViewButton();
-    };
-    jetBtn.addEventListener('pointerdown', jetDown);
-    jetBtn.addEventListener('pointerup', jetUp);
-    jetBtn.addEventListener('pointercancel', jetUp);
-    viewBtn.addEventListener('pointerdown', viewTap);
+    // Pointerdown dispatches the press immediately (no click latency); hold
+    // buttons (fire/jet) also listen for pointerup/cancel to release.
+    const cleanups: Array<() => void> = [];
+    for (const [name] of buttonSpecs) {
+      const btn = this.actionBtns.get(name);
+      if (!btn) continue;
+      const down = (e: Event): void => {
+        e.preventDefault();
+        e.stopPropagation();
+        this.pressActionButton(name);
+      };
+      const up = (e: Event): void => {
+        e.preventDefault();
+        e.stopPropagation();
+        this.releaseActionButton(name);
+      };
+      btn.addEventListener('pointerdown', down, { passive: false });
+      btn.addEventListener('pointerup', up, { passive: false });
+      btn.addEventListener('pointercancel', up, { passive: false });
+      cleanups.push(() => {
+        btn.removeEventListener('pointerdown', down);
+        btn.removeEventListener('pointerup', up);
+        btn.removeEventListener('pointercancel', up);
+      });
+    }
 
-    // --- overlay routing -----------------------------------------------------
+    // --- overlay routing (buttons above already stopPropagation; rects() ----
+    // --- re-checks every action button with slop before stick routing) -----
     const rects = (): Array<[string, TouchButtonRect]> => {
       const out: Array<[string, TouchButtonRect]> = [];
-      const jb = rectOf(this.jetBtn);
-      if (jb) out.push(['jet', jb]);
-      const vb = rectOf(this.viewBtn);
-      if (vb) out.push(['view', vb]);
+      for (const [name] of buttonSpecs) {
+        const r = rectOf(this.actionBtns.get(name) ?? null);
+        if (r) out.push([name, r]);
+      }
       return out;
     };
     const onDown = (e: PointerEvent): void => {
-      // Buttons above already stopPropagation; rects() re-checks with slop.
       this.pointerDown(e.pointerId, e.clientX, e.clientY, rects());
       this.overlay?.setPointerCapture?.(e.pointerId);
     };
-    const onMove = (e: PointerEvent): void => {
+    const onMoveEv = (e: PointerEvent): void => {
       this.pointerMove(e.pointerId, e.clientX, e.clientY);
     };
     const onUp = (e: PointerEvent): void => {
       this.pointerUp(e.pointerId);
       this.overlay?.releasePointerCapture?.(e.pointerId);
     };
-    overlay.addEventListener('pointerdown', onDown);
-    overlay.addEventListener('pointermove', onMove);
-    overlay.addEventListener('pointerup', onUp);
-    overlay.addEventListener('pointercancel', onUp);
+    overlay.addEventListener('pointerdown', onDown, { passive: false });
+    overlay.addEventListener('pointermove', onMoveEv, { passive: false });
+    overlay.addEventListener('pointerup', onUp, { passive: false });
+    overlay.addEventListener('pointercancel', onUp, { passive: false });
 
     this.detachDom = () => {
-      jetBtn.removeEventListener('pointerdown', jetDown);
-      jetBtn.removeEventListener('pointerup', jetUp);
-      jetBtn.removeEventListener('pointercancel', jetUp);
-      viewBtn.removeEventListener('pointerdown', viewTap);
+      for (const fn of cleanups) fn();
       overlay.removeEventListener('pointerdown', onDown);
-      overlay.removeEventListener('pointermove', onMove);
+      overlay.removeEventListener('pointermove', onMoveEv);
       overlay.removeEventListener('pointerup', onUp);
       overlay.removeEventListener('pointercancel', onUp);
     };
@@ -542,6 +835,95 @@ export class HunterTouchControls {
     }
     knob.style.transform = `translate(${dx}px, ${dy}px)`;
   }
+
+  private positionLookVisual(x: number | null, y: number | null): void {
+    if (!this.lookBase) return;
+    if (x === null || y === null) {
+      this.lookBase.classList.remove('is-active');
+      return;
+    }
+    this.lookBase.style.left = `${x - this.lookMaxRadiusPx}px`;
+    this.lookBase.style.top = `${y - this.lookMaxRadiusPx}px`;
+    this.lookBase.classList.add('is-active');
+  }
+
+  private positionLookKnobVisual(p: ActivePointer | null): void {
+    const nub = this.lookNub;
+    if (!nub) return;
+    if (!p) {
+      nub.style.transform = 'translate(0px, 0px)';
+      return;
+    }
+    let dx = p.lastX - p.originX;
+    let dy = p.lastY - p.originY;
+    const dist = Math.hypot(dx, dy);
+    if (dist > this.lookMaxRadiusPx && dist > 0) {
+      const k = this.lookMaxRadiusPx / dist;
+      dx *= k;
+      dy *= k;
+    }
+    nub.style.transform = `translate(${dx}px, ${dy}px)`;
+  }
+
+  // -- damped-spring nub return (visual only, passive afterglow) -------------
+
+  /**
+   * Animate the look nub back to its base center with the Spec 44 damped
+   * spring (k=260, c=20) after release. Runs only while the pointer zones
+   * report no contact — the spring never re-claims 'touch' (it is purely
+   * visual; input state was already zeroed on pointerUp).
+   */
+  private startNubSpring(released: ActivePointer): void {
+    this.stopNubSpring();
+    if (typeof requestAnimationFrame !== 'function' || !this.lookNub) return;
+    let dx = released.lastX - released.originX;
+    let dy = released.lastY - released.originY;
+    const dist = Math.hypot(dx, dy);
+    if (dist > this.lookMaxRadiusPx && dist > 0) {
+      const k = this.lookMaxRadiusPx / dist;
+      dx *= k;
+      dy *= k;
+    }
+    let spring: SpringStateX = { x: dx, y: dy, vx: 0, vy: 0 };
+    let last: number | null = null;
+    const tick = (tMs: number): void => {
+      if (this._disposed || !this.lookNub) return;
+      const dt = last === null ? 1 / 60 : Math.min(0.05, (tMs - last) / 1000);
+      last = tMs;
+      const sx = dampedSpringStep(spring.x, spring.vx, 0, NUB_SPRING_K, NUB_SPRING_C, dt);
+      const sy = dampedSpringStep(spring.y, spring.vy, 0, NUB_SPRING_K, NUB_SPRING_C, dt);
+      spring = { x: sx.pos, y: sy.pos, vx: sx.vel, vy: sy.vel };
+      this.lookNub.style.transform =
+        `translate(${spring.x.toFixed(2)}px, ${spring.y.toFixed(2)}px)`;
+      const settled = spring.x === 0 && spring.y === 0 && spring.vx === 0 && spring.vy === 0;
+      if (settled) {
+        this.nubRafHandle = null;
+        return;
+      }
+      this.nubRafHandle = requestAnimationFrame(tick);
+    };
+    this.nubRafHandle = requestAnimationFrame(tick);
+  }
+
+  private stopNubSpring(): void {
+    if (this.nubRafHandle !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(this.nubRafHandle);
+    }
+    this.nubRafHandle = null;
+  }
+}
+
+/** Local 2D spring carrier for the nub return animation. */
+interface SpringStateX {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+}
+
+/** True when a hit-test hit names a known action button. */
+function isTouchActionName(name: string): name is TouchActionName {
+  return (TOUCH_ACTION_NAMES as readonly string[]).includes(name);
 }
 
 /** Viewport bounding rect of an element, or null when headless/undisposed. */

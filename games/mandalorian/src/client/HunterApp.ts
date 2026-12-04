@@ -405,8 +405,18 @@ export class HunterApp {
   private readonly _arbiter = new HunterInputArbiter();
   /** Live left virtual thumbstick vector (deadzoned camera-relative axes). */
   private _touchMove = { forward: 0, strafe: 0 };
-  /** Accumulated right look-zone drag deltas this frame (virtual px). */
-  private _touchLook = { dx: 0, dy: 0 };
+  /** Spec 44 §2.1: right floating-stick look angular velocity (rad/s). */
+  private _touchLookVelocity = { yaw: 0, pitch: 0 };
+  /** One-frame [🔥 FIRE] tap edge from the touch cluster. */
+  private _touchFirePressed = false;
+  /** One-frame [✨ BIRDS] tap edge from the touch cluster. */
+  private _touchBirdsPressed = false;
+  /** One-frame [🤝 USE] tap edge from the touch cluster. */
+  private _touchInteractPressed = false;
+  /** One-frame [👁️ UI] tap edge from the touch cluster. */
+  private _touchUiPressed = false;
+  /** [⚡ RUN] sprint latch (toggle, persists across frames until re-tap). */
+  private _touchSprintLatched = false;
   /** One-shot [🎥 VIEW] tap edge (consumed every `update`). */
   private _touchViewPressed = false;
   /** [🚀 JET] hold state. */
@@ -674,10 +684,11 @@ export class HunterApp {
   }
 
   /**
-   * Enable (idempotent) the mobile virtual dual-stick + [🚀 JET]/[🎥 VIEW]
-   * overlay. Headless-safe: passing a null container builds a state-only
-   * `HunterTouchControls` that smoke suites drive programmatically via
-   * `pointerDown/pointerMove/pointerUp/pressJetButton/pressViewButton`.
+   * Enable (idempotent) the mobile virtual dual-stick + Spec 44 §2.2 action
+   * cluster ([🔥 FIRE] [✨ BIRDS] [⚡ RUN] [🤝 USE] [🚀 JET] [🎥 VIEW]
+   * [👁️ UI]) overlay. Headless-safe: passing a null container builds a
+   * state-only `HunterTouchControls` that smoke suites drive programmatically
+   * via `pointerDown/pointerMove/pointerUp/pressActionButton/releaseActionButton`.
    */
   public enableTouchControls(container?: HTMLElement | null): HunterTouchControls {
     if (this.touchControls) return this.touchControls;
@@ -687,15 +698,31 @@ export class HunterApp {
         onMove: (forward, strafe) => {
           this._touchMove = { forward, strafe };
         },
-        onLookDelta: (dxPx, dyPx) => {
-          this._touchLook.dx += dxPx;
-          this._touchLook.dy += dyPx;
+        // Spec 44 §2.1: continuous right-stick angular velocity (rad/s).
+        // Zeroed instantly by the controls on pointerUp — integrate over dt.
+        onLookVelocity: (yawRadPerS, pitchRadPerS) => {
+          this._touchLookVelocity = { yaw: yawRadPerS, pitch: pitchRadPerS };
         },
         onJetpackHold: (held) => {
           this._touchJet = held;
         },
         onViewPress: () => {
           this._touchViewPressed = true;
+        },
+        onFirePress: () => {
+          this._touchFirePressed = true;
+        },
+        onBirdsPress: () => {
+          this._touchBirdsPressed = true;
+        },
+        onSprintToggle: (latched) => {
+          this._touchSprintLatched = latched;
+        },
+        onInteractPress: () => {
+          this._touchInteractPressed = true;
+        },
+        onUiToggle: () => {
+          this._touchUiPressed = true;
         },
         onContactChange: (active) => {
           this._touchContact = active;
@@ -732,6 +759,14 @@ export class HunterApp {
     this.cameraPreset = nextCameraPreset(this.cameraPreset);
     this.cameraPitch = CAMERA_PRESETS[this.cameraPreset].pitchRad;
     return this.cameraPreset;
+  }
+
+  /**
+   * Toggle HUD panel visibility ([U] key, touch cluster [👁️ UI]). Touch
+   * controls stay active regardless of HUD visibility (Spec 44 §2.2).
+   */
+  public toggleHud(): void {
+    this.hud.toggleVisibility();
   }
 
   /** Number of landmarks discovered so far (`X` in the `X/5` tracker). */
@@ -966,11 +1001,20 @@ export class HunterApp {
     const step = Math.min(dt, MAX_FRAME_DT_S);
     this.gameTime += step;
 
-    // 1. Gamepad action edges (fire/birds/interact act immediately on press).
+    // 1. Gamepad action edges (fire/birds/interact act immediately on press)
+    //    + Spec 44 §2.2 touch-cluster action edges.
     const gp = this.pollGamepad();
     if (gp.fire) this.fire();
     if (gp.birds) this.launchBirds();
     if (gp.interact) this.interact();
+    if (this._touchFirePressed) this.fire();
+    if (this._touchBirdsPressed) this.launchBirds();
+    if (this._touchInteractPressed) this.interact();
+    if (this._touchUiPressed) this.toggleHud();
+    this._touchFirePressed = false;
+    this._touchBirdsPressed = false;
+    this._touchInteractPressed = false;
+    this._touchUiPressed = false;
 
     // 2. Unified input arbitration (Spec 41 §3 Phase 3): keyboard + gamepad
     //    analog sticks + mobile touch fold into one frame; movement stays
@@ -986,15 +1030,19 @@ export class HunterApp {
       jetpack: this._keys.has('Space'),
       lookDX: 0,
       lookDY: 0,
+      lookYawRate: 0,
+      lookPitchRate: 0,
       viewPressed: false,
     };
     const touchIntent: MovementIntent = {
       forward: this._touchMove.forward,
       strafe: this._touchMove.strafe,
-      sprint: false,
+      sprint: this._touchSprintLatched,
       jetpack: this._touchJet,
-      lookDX: this._touchLook.dx,
-      lookDY: this._touchLook.dy,
+      lookDX: 0,
+      lookDY: 0,
+      lookYawRate: this._touchLookVelocity.yaw,
+      lookPitchRate: this._touchLookVelocity.pitch,
       viewPressed: this._touchViewPressed,
     };
     const frame = this._arbiter.arbitrate(
@@ -1004,12 +1052,20 @@ export class HunterApp {
       this._touchContact,
       step,
     );
-    // Consume one-shot touch look deltas + the [🎥 VIEW] tap edge.
-    this._touchLook = { dx: 0, dy: 0 };
+    // Consume the one-shot [🎥 VIEW] tap edge (the look velocity is a
+    // continuous hold state — zeroed by the controls on pointerUp).
     this._touchViewPressed = false;
 
     if (frame.lookDX !== 0 || frame.lookDY !== 0) {
       this.applyLookDelta(frame.lookDX, frame.lookDY);
+    }
+    // Spec 44 §2.1: integrate the floating right-stick angular velocity over
+    // dt. Sign convention matches mouse drag-look: stick-right decreases yaw
+    // (orbits around Hunter); the law's ω_pitch is already negated so a
+    // positive rate raises the camera.
+    if (frame.lookYawRate !== 0 || frame.lookPitchRate !== 0) {
+      this.cameraYaw -= frame.lookYawRate * step;
+      this.cameraPitch = clampCameraPitch(this.cameraPitch + frame.lookPitchRate * step);
     }
     if (frame.viewPressed) this.cycleCameraPreset();
 

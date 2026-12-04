@@ -54,8 +54,17 @@ import {
   hitTestActionButtons,
   isTouchDevice,
   touchModeRequested,
+  lookVelocityFromOffset,
+  dampedSpringStep,
   STICK_MAX_RADIUS_PX,
   BUTTON_CLAIM_SLOP_PX,
+  LOOK_DEADZONE_PX,
+  LOOK_MAX_RADIUS_PX,
+  LOOK_MAX_YAW_RATE_RAD_S,
+  LOOK_MAX_PITCH_RATE_RAD_S,
+  NUB_SPRING_K,
+  NUB_SPRING_C,
+  TOUCH_ACTION_NAMES,
 } from '../src/client/HunterTouchControls.ts';
 import type { TouchButtonRect } from '../src/client/HunterTouchControls.ts';
 import { HunterApp } from '../src/client/HunterApp.ts';
@@ -316,25 +325,48 @@ section('D. Touch helpers — stick vectors, hit-test, detection');
 }
 
 // ---------------------------------------------------------------------------
-// E. HunterTouchControls headless behavior.
+// E. HunterTouchControls headless behavior (Spec 44: floating right stick +
+//    full action cluster).
 // ---------------------------------------------------------------------------
 
-section('E. HunterTouchControls — programmatic pointer driving');
+section('E. HunterTouchControls — floating stick + action cluster driving');
 
 {
-  let lookDxSum = 0;
-  let lookCalls = 0;
+  let lookYawCb = 0;
+  let lookPitchCb = 0;
+  let lookVelocityCalls = 0;
   let viewTaps = 0;
+  let fireEdges = 0;
+  let birdsEdges = 0;
+  let interactEdges = 0;
+  let uiEdges = 0;
+  let sprintLatches: boolean[] = [];
   let contactLog: boolean[] = [];
   const controls = new HunterTouchControls(
     { container: null },
     {
-      onLookDelta: (dx) => {
-        lookDxSum += dx;
-        lookCalls += 1;
+      onLookVelocity: (yaw, pitch) => {
+        lookYawCb = yaw;
+        lookPitchCb = pitch;
+        lookVelocityCalls += 1;
       },
       onViewPress: () => {
         viewTaps += 1;
+      },
+      onFirePress: () => {
+        fireEdges += 1;
+      },
+      onBirdsPress: () => {
+        birdsEdges += 1;
+      },
+      onInteractPress: () => {
+        interactEdges += 1;
+      },
+      onUiToggle: () => {
+        uiEdges += 1;
+      },
+      onSprintToggle: (latched) => {
+        sprintLatches.push(latched);
       },
       onContactChange: (active) => {
         contactLog.push(active);
@@ -354,36 +386,114 @@ section('E. HunterTouchControls — programmatic pointer driving');
   controls.pointerUp(1);
   assert(controls.hasContact === false, 'contact drops after last finger lifts');
 
-  // Right-half pointer → look zone streaming deltas.
-  lookDxSum = 0;
+  // Right-half pointer → FLOATING LOOK STICK (Spec 44 §2.1).
+  lookYawCb = 0;
+  lookPitchCb = 0;
   const lookMode = controls.pointerDown(2, 600, 300, undefined, 800);
-  assert(lookMode === 'look', 'right-half down routes to the look zone');
-  controls.pointerMove(2, 630, 310);
-  controls.pointerMove(2, 645, 305);
-  assert(lookCalls === 2 && approx(lookDxSum, 45, 1e-9), 'look zone streams pixel deltas');
-  controls.pointerUp(2);
+  assert(lookMode === 'look', 'right-half down routes to the look stick');
+  assert(controls.lookVelocity.yaw === 0 && controls.lookVelocity.pitch === 0,
+    'velocity is zero at the anchor anchor point (no deflection)');
 
-  // Button claim BEFORE look routing: JET rect sits in the right look half.
-  const jetRect: TouchButtonRect = { x: 700, y: 500, width: 90, height: 60 };
-  lookDxSum = 0;
-  lookCalls = 0;
-  const jetMode = controls.pointerDown(3, 730, 520, [['jet', jetRect]], 800);
+  // Inside the 8 px deadzone → still zero (continuous-law deadzone gate).
+  controls.pointerMove(2, 605, 303);
+  assert(controls.lookVelocity.yaw === 0 && controls.lookVelocity.pitch === 0,
+    `<= ${LOOK_DEADZONE_PX}px deflection reads zero (deadzone)`);
+
+  // Drag right 31 px → r = 31, rNorm = (31-8)/(54-8) = 0.5, yaw = 1.2.
+  controls.pointerMove(2, 631, 300);
+  assert(approx(controls.lookVelocity.yaw, 0.5 * LOOK_MAX_YAW_RATE_RAD_S, 1e-9),
+    `mid-throw right → yaw rate = rNorm·2.4 (got ${controls.lookVelocity.yaw.toFixed(4)})`);
+  assert(approx(controls.lookVelocity.pitch, 0, 1e-9), 'pure-right drag has zero pitch');
+
+  // Drag up 31 px → positive pitch (up = look up).
+  controls.pointerMove(2, 600, 269);
+  assert(approx(controls.lookVelocity.pitch, 0.5 * LOOK_MAX_PITCH_RATE_RAD_S, 1e-9),
+    'up-deflection produces positive (look-up) pitch rate');
+
+  // Over-throw clamps to full rates (no square corners, radial saturate).
+  controls.pointerMove(2, 999, 201);
+  const overR = Math.hypot(399, -99);
+  assert(overR > LOOK_MAX_RADIUS_PX, 'test deflection exceeds the clamp radius');
+  assert(approx(controls.lookVelocity.yaw, (399 / overR) * LOOK_MAX_YAW_RATE_RAD_S, 1e-9),
+    'over-throw yaw clamps rNorm to 1 with direction preserved');
+  // Deflection (399, −99): screen-UP component → positive (look-up) pitch.
+  assert(approx(controls.lookVelocity.pitch, (99 / overR) * LOOK_MAX_PITCH_RATE_RAD_S, 1e-9),
+    'over-throw pitch clamps rNorm to 1 with direction preserved');
+
+  // RELEASE → rates zero INSTANTLY (no residual coast/drift).
+  controls.pointerUp(2);
+  assert(controls.lookVelocity.yaw === 0 && controls.lookVelocity.pitch === 0,
+    'release zeroes look angular velocity instantly');
+  assert(lookYawCb === 0 && lookPitchCb === 0,
+    'zero edge is emitted to the app on release');
+  assert(controls.hasContact === false, 'passive spring return never keeps contact (afterglow rule)');
+
+  // --- Spec 44 §2.2 button-first claim isolation (ALL 7 buttons) ----------
+  const clusterRects: Array<[string, TouchButtonRect]> = [
+    ['fire', { x: 520, y: 500, width: 56, height: 56 }],
+    ['birds', { x: 584, y: 500, width: 56, height: 56 }],
+    ['sprint', { x: 648, y: 500, width: 56, height: 56 }],
+    ['interact', { x: 712, y: 500, width: 56, height: 56 }],
+    ['jet', { x: 648, y: 564, width: 56, height: 56 }],
+    ['view', { x: 712, y: 564, width: 56, height: 56 }],
+    ['ui', { x: 776, y: 564, width: 56, height: 56 }],
+  ];
+  assert(clusterRects.length === TOUCH_ACTION_NAMES.length,
+    'cluster test rects cover every TOUCH_ACTION_NAMES entry');
+
+  fireEdges = 0;
+  birdsEdges = 0;
+  interactEdges = 0;
+  uiEdges = 0;
+  lookVelocityCalls = 0;
+
+  const fireClaim = controls.pointerDown(10, 540, 520, clusterRects, 800);
+  assert(fireClaim === 'fire' && fireEdges === 1, '[🔥 FIRE] tap claims + fires immediately');
+  assert(controls.fireHeld === true, 'FIRE hold raised while pressed');
+  controls.pointerMove(10, 600, 400);
+  assert(lookVelocityCalls === 0 && fireEdges === 1,
+    'FIRE-claimed pointer never leaks into look stick nor auto-fires');
+  controls.releaseActionButton('fire');
+  assert(controls.fireHeld === false, 'releaseActionButton(fire) drops the hold');
+
+  controls.pointerDown(11, 600, 520, clusterRects, 800);
+  assert(birdsEdges === 1, '[✨ BIRDS] tap emits a single salvo edge');
+
+  const sprintClaim = controls.pointerDown(12, 668, 520, clusterRects, 800);
+  assert(sprintClaim === 'sprint' && sprintLatches.length === 1 && sprintLatches[0] === true,
+    '[⚡ RUN] tap latches sprint ON');
+  controls.pointerDown(13, 668, 522, clusterRects, 800);
+  assert(sprintLatches.length === 2 && sprintLatches[1] === false,
+    '[⚡ RUN] second tap toggles sprint OFF');
+  assert(controls.sprintLatched === false, 'sprintLatched reflects the toggle state');
+
+  controls.pointerDown(14, 732, 520, clusterRects, 800);
+  assert(interactEdges === 1, '[🤝 USE] tap emits an interact edge');
+
+  const jetMode = controls.pointerDown(15, 660, 580, clusterRects, 800);
   assert(jetMode === 'jet' && controls.jetpackHeld === true,
-    'JET rect claims contact before look zone (no camera twitch)');
-  assert(lookCalls === 0, 'button-claimed pointer emits zero look deltas');
-  controls.pointerMove(3, 760, 520);
-  assert(lookCalls === 0, 'dragging while JET-claimed never leaks into look');
-  controls.pointerUp(3);
+    '[🚀 JET] rect claims contact before look stick (no camera twitch)');
+  assert(lookVelocityCalls === 0, 'button-claimed pointer emits zero look velocity');
+  controls.pointerUp(15);
   assert(controls.jetpackHeld === true, 'pointerUp on claimed jet keeps hold (button owns it)');
   controls.releaseJetButton();
   assert(controls.jetpackHeld === false, 'releaseJetButton extinguishes the hold');
 
-  // VIEW tap edge.
-  controls.pressViewButton();
-  controls.pressViewButton();
-  assert(viewTaps === 2, 'pressViewButton emits one tap edge per press');
+  const presetEdgesBefore = viewTaps;
+  controls.pointerDown(16, 725, 580, clusterRects, 800);
+  assert(viewTaps === presetEdgesBefore + 1, '[🎥 VIEW] tap cycles camera edge');
+  controls.pointerDown(17, 790, 580, clusterRects, 800);
+  assert(uiEdges === 1, '[👁️ UI] tap emits the HUD toggle edge');
 
-  // Multi-touch: move stick + look simultaneously.
+  assert(lookVelocityCalls === 0,
+    'no cluster button press anywhere leaked into the look stick');
+
+  // VIEW tap edge (programmatic).
+  controls.pressViewButton();
+  controls.pressViewButton();
+  assert(viewTaps === presetEdgesBefore + 3, 'pressViewButton emits one tap edge per press');
+
+  // Multi-touch: move stick + look stick simultaneously.
   contactLog = [];
   controls.pointerDown(4, 100, 450, undefined, 800);
   controls.pointerDown(5, 600, 250, undefined, 800);
@@ -392,15 +502,68 @@ section('E. HunterTouchControls — programmatic pointer driving');
     'contact change fires once, not per extra finger');
   controls.pointerMove(4, 100, 390);
   assert(controls.move.forward > 0.5, 'move stick works while look finger is down');
+  controls.pointerMove(5, 640, 250);
+  assert(controls.lookVelocity.yaw > 0, 'look stick works while move finger is down');
   controls.pointerUp(4);
   assert(controls.hasContact === true, 'contact persists while look finger remains');
   controls.pointerUp(5);
   assert(controls.hasContact === false, 'all fingers up clears contact');
+  assert(controls.lookVelocity.yaw === 0, 'multi-touch release zeroes look velocity');
 
   // Disposed controls are inert.
   controls.dispose();
   assert(controls.pointerDown(6, 100, 100, undefined, 800) === null,
     'disposed controls reject new pointers');
+}
+
+// ---------------------------------------------------------------------------
+// E2. Spec 44 pure helpers: angular velocity law + damped spring.
+// ---------------------------------------------------------------------------
+
+section('E2. lookVelocityFromOffset + dampedSpringStep (pure math)');
+
+{
+  assert(LOOK_DEADZONE_PX === 8 && LOOK_MAX_RADIUS_PX === 54,
+    'deadzone 8px / clamp 54px per Spec 44 §2.1');
+  assert(LOOK_MAX_YAW_RATE_RAD_S === 2.4 && LOOK_MAX_PITCH_RATE_RAD_S === 1.8,
+    '2.4 rad/s yaw / 1.8 rad/s pitch caps per Spec 44 §2.1');
+  assert(NUB_SPRING_K === 260 && NUB_SPRING_C === 20, 'nub spring k=260 c=20 per spec');
+
+  assert(lookVelocityFromOffset(0, 0).yaw === 0, 'origin reads zero');
+  assert(lookVelocityFromOffset(5, -5).yaw === 0 && lookVelocityFromOffset(5, -5).pitch === 0,
+    'deflection under 8px deadzone is zero');
+  const edgeCase = lookVelocityFromOffset(LOOK_DEADZONE_PX, 0);
+  assert(edgeCase.yaw === 0, 'exactly-at-deadzone reads zero (r <= R_dead)');
+
+  // Continuity across the deadzone edge: r just past 8 → tiny rate.
+  const justPast = lookVelocityFromOffset(LOOK_DEADZONE_PX + 1e-6, 0);
+  assert(Math.abs(justPast.yaw) < 1e-6, 'law is continuous at the deadzone boundary');
+
+  const full = lookVelocityFromOffset(LOOK_MAX_RADIUS_PX, 0);
+  assert(approx(full.yaw, LOOK_MAX_YAW_RATE_RAD_S, 1e-9), 'full right throw = 2.4 rad/s');
+  const fullUp = lookVelocityFromOffset(0, -LOOK_MAX_RADIUS_PX);
+  assert(approx(fullUp.pitch, LOOK_MAX_PITCH_RATE_RAD_S, 1e-9), 'full up throw = +1.8 rad/s');
+  const fullDown = lookVelocityFromOffset(0, LOOK_MAX_RADIUS_PX);
+  assert(approx(fullDown.pitch, -LOOK_MAX_PITCH_RATE_RAD_S, 1e-9), 'full down throw = −1.8 rad/s');
+  const over = lookVelocityFromOffset(5000, 0);
+  assert(approx(over.yaw, LOOK_MAX_YAW_RATE_RAD_S, 1e-9), 'over-throw saturates at the cap');
+  const nan = lookVelocityFromOffset(NaN, NaN);
+  assert(nan.yaw === 0 && nan.pitch === 0, 'NaN deflections read zero');
+
+  // Damped spring: converges to the target and snaps to rest.
+  let p = 40;
+  let v = 0;
+  for (let i = 0; i < 240; i++) {
+    const s = dampedSpringStep(p, v, 0, NUB_SPRING_K, NUB_SPRING_C, 1 / 60);
+    p = s.pos;
+    v = s.vel;
+  }
+  assert(p === 0 && v === 0, 'spring settles exactly at the target (snap)');
+  const mid = dampedSpringStep(40, 0, 0, NUB_SPRING_K, NUB_SPRING_C, 1 / 60);
+  assert(mid.pos < 40 && mid.vel < 0, 'first step accelerates toward the target');
+  assert(dampedSpringStep(NaN, NaN, 5).pos === 5, 'NaN pos falls back to target');
+  const frozen = dampedSpringStep(3, 2, 0, NUB_SPRING_K, NUB_SPRING_C, 0);
+  assert(frozen.pos === 3 && frozen.vel === 2, 'dt <= 0 is a no-op step');
 }
 
 // ---------------------------------------------------------------------------
@@ -451,6 +614,69 @@ section('F. HunterApp NullEngine integration');
   assert(presetAfter !== presetBefore, 'VIEW tap cycles the chase-camera preset');
   for (let i = 0; i < 10; i++) app.update(1 / 60);
   assert(app.cameraPreset === presetAfter, 'VIEW edge is consumed once — no auto-repeat');
+
+  // --- Spec 44 Phase 1 app integration ------------------------------------
+  // Right floating stick orbits the camera continuously while held, then
+  // holds rock-steady after release (instant velocity zeroing, no coast).
+  const yawBefore = app.cameraYaw;
+  controls.pointerDown(20, 600, 300, undefined, 800);
+  controls.pointerMove(20, 654, 300); // full right throw (54 px)
+  for (let i = 0; i < 30; i++) app.update(1 / 60);
+  const yawAfterHold = app.cameraYaw;
+  assert(yawAfterHold < yawBefore - 0.5,
+    `right stick orbits camera continuously while held (Δyaw=${(yawAfterHold - yawBefore).toFixed(3)})`);
+  assert(app.inputSource === 'touch', 'look-stick hold claims the touch source');
+  controls.pointerUp(20);
+  for (let i = 0; i < 10; i++) app.update(1 / 60);
+  assert(approx(app.cameraYaw, yawAfterHold, 1e-12),
+    'camera yaw never drifts after release (instant zero, no residual coast)');
+
+  // [🔥 FIRE] touch edge fires exactly one bolt per tap (cooldown honored).
+  const boltsTouch = app.bolts.length;
+  controls.pressActionButton('fire');
+  controls.releaseActionButton('fire');
+  app.update(1 / 60);
+  assert(app.bolts.length === boltsTouch + 1, 'touch FIRE press fires exactly one bolt');
+  app.update(1 / 60);
+  assert(app.bolts.length === boltsTouch + 1, 'released touch FIRE does not auto-repeat');
+
+  // [✨ BIRDS] edge routes to the salvo launcher without throwing.
+  controls.pressActionButton('birds');
+  const missilesBefore = app.missiles.length;
+  app.update(1 / 60);
+  assert(app.missiles.length >= missilesBefore, 'touch BIRDS edge reaches the missile launcher');
+
+  // [👁️ UI] edge calls app.toggleHud() exactly once (spy), touch stays active.
+  let hudToggles = 0;
+  const origToggle = app.toggleHud.bind(app);
+  app.toggleHud = (): void => {
+    hudToggles += 1;
+    origToggle();
+  };
+  controls.pressActionButton('ui');
+  app.update(1 / 60);
+  assert(hudToggles === 1, 'touch UI tap calls toggleHud once');
+  app.update(1 / 60);
+  assert(hudToggles === 1, 'UI edge is consumed once — no auto-repeat');
+  app.toggleHud = origToggle;
+
+  // [⚡ RUN] sprint latch + left stick reaches sprint speed through arbiter.
+  const appR = new HunterApp(engine, null);
+  const cR = appR.enableTouchControls(null);
+  appR.cameraYaw = 0;
+  cR.pointerDown(31, 150, 500, undefined, 800);
+  cR.pointerMove(31, 150, 436); // full forward throw
+  cR.pressActionButton('sprint'); // latch ON
+  for (let i = 0; i < 90; i++) appR.update(1 / 60);
+  const sprintTouchSpeed = Math.hypot(appR.hunter.vx, appR.hunter.vy);
+  assert(Math.abs(sprintTouchSpeed - SPRINT_SPEED) < 0.05,
+    `touch stick + [⚡ RUN] latch reaches ${SPRINT_SPEED} m/s (got ${sprintTouchSpeed.toFixed(3)})`);
+  cR.pressActionButton('sprint'); // toggle OFF
+  for (let i = 0; i < 60; i++) appR.update(1 / 60);
+  const walkTouchSpeed = Math.hypot(appR.hunter.vx, appR.hunter.vy);
+  assert(Math.abs(walkTouchSpeed - WALK_SPEED) < 0.2,
+    `RUN latch off falls back to walk speed (got ${walkTouchSpeed.toFixed(3)})`);
+  appR.dispose();
 
   // Keyboard sprint reaches SPRINT_SPEED = 7.8 m/s (camera-relative).
   const app2 = new HunterApp(engine, null);

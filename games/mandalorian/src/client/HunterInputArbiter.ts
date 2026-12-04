@@ -103,6 +103,19 @@ export const TOUCH_MOVE_DEADZONE = 0.12;
  * ≈ 2.1 rad/s orbit — comparable to a comfortable mouse drag.
  */
 export const GAMEPAD_LOOK_PX_PER_SECOND = 500;
+/**
+ * Folded look-rate bound (rad/s) applied to the combined `lookYawRate` /
+ * `lookPitchRate` in {@link HunterInputArbiter.arbitrate}. Slightly above
+ * the Spec 44 right-stick max yaw (2.4 rad/s) so a single surface is never
+ * truncated, while still bounding pathological sums from stacked surfaces.
+ */
+export const MAX_LOOK_RATE_RAD_S = 3.2;
+
+/** Clamp an angular look rate to ±{@link MAX_LOOK_RATE_RAD_S}, NaN → 0. */
+export function clampLookRate(v: number): number {
+  if (!Number.isFinite(v)) return 0;
+  return Math.min(MAX_LOOK_RATE_RAD_S, Math.max(-MAX_LOOK_RATE_RAD_S, v));
+}
 
 // ============================================================================
 // PURE HELPERS (headless-testable)
@@ -171,6 +184,13 @@ export interface MovementIntent {
   lookDX: number;
   /** Camera-orbit delta this frame in virtual mouse pixels (y). */
   lookDY: number;
+  /**
+   * Spec 44 §2.1: right virtual-stick yaw rate in rad/s (+ = orbit like
+   * dragging right on screen). Continuous hold state, not an edge.
+   */
+  lookYawRate: number;
+  /** Spec 44 §2.1: right virtual-stick pitch rate in rad/s (+ = look up). */
+  lookPitchRate: number;
   /** Rising edge this frame: cycle the chase-camera preset. */
   viewPressed: boolean;
 }
@@ -184,6 +204,8 @@ export function emptyMovementIntent(): MovementIntent {
     jetpack: false,
     lookDX: 0,
     lookDY: 0,
+    lookYawRate: 0,
+    lookPitchRate: 0,
     viewPressed: false,
   };
 }
@@ -194,9 +216,15 @@ export interface UnifiedInputFrame {
   strafe: number;
   sprint: boolean;
   jetpack: boolean;
-  /** Look delta to apply this frame (virtual pixels; gamepad + touch). */
+  /** Look delta to apply this frame (virtual pixels; gamepad + mouse). */
   lookDX: number;
   lookDY: number;
+  /**
+   * Spec 44 §2.1: look angular velocity to integrate over dt this frame
+   * (rad/s; from the touch floating right stick). Folded + rate-clamped.
+   */
+  lookYawRate: number;
+  lookPitchRate: number;
   /** Cycle the camera preset this frame (any surface edge). */
   viewPressed: boolean;
   /** Surface currently driving the avatar. */
@@ -213,6 +241,8 @@ export function intentActive(intent: MovementIntent): boolean {
     intent.strafe !== 0 ||
     intent.lookDX !== 0 ||
     intent.lookDY !== 0 ||
+    intent.lookYawRate !== 0 ||
+    intent.lookPitchRate !== 0 ||
     intent.sprint ||
     intent.jetpack ||
     intent.viewPressed
@@ -339,6 +369,8 @@ export class HunterInputArbiter {
       jetpack: keyboard.jetpack || gp.jetpack || touch.jetpack,
       lookDX: gp.lookDX + touch.lookDX,
       lookDY: gp.lookDY + touch.lookDY,
+      lookYawRate: clampLookRate(gp.lookYawRate + touch.lookYawRate),
+      lookPitchRate: clampLookRate(gp.lookPitchRate + touch.lookPitchRate),
       viewPressed: keyboard.viewPressed || gp.viewPressed || touch.viewPressed,
       activeSource: this._activeSource,
     };
