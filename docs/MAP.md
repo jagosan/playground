@@ -37,6 +37,7 @@
 - `docs/architecture/38-lunar-frontier-subterranean-excavation-and-deep-core-mining.md`: Rotary core drill rig, 3-tier vertical subterranean base excavation (Z = 0 to -95m), slag brick sintering, deep volcanic lava tube caverns & rare fissure mining.
 - `docs/architecture/39-lunar-frontier-home-base-life-support-solar-grids-and-farming.md`: Colony life-support infrastructure, dual-axis sun-tracking solar arrays, molten-salt night storage, closed-loop water/O2 refining, hydroponic algae bioreactors & colony export hauling.
 - `docs/architecture/40-mandalorian-nevarro-frontier.md`: Mandalorian Nevarro Frontier (M1) — standalone Babylon.js game reusing LunarWorldGenerator, 9.81 m/s² grounded walking, Z-6 jetpack flight, Season 1 Nevarro town, and Playground lobby entry.
+- `docs/architecture/44-mandalorian-android-mobile-ux-and-pwa.md`: Frontier Hunter (Mandalorian) Android mobile UX — floating virtual dual-sticks, combat/utility touch cluster, tactile haptics, DPR clamping, safe-area HUD, and fullscreen PWA.
 - `docs/architecture/15-subagent-context-pruning-and-turn-budgeting.md`: Subagent context pruning, N-3 turn-budget circuit breaker, AST extraction, and Beehive Neo4j symbol discovery.
 - `specs/`:
   - `specs/00-system-overview.md`: Project vision, minigame architecture, rendering stack.
@@ -72,6 +73,7 @@
   - `specs/38-lunar-frontier-subterranean-excavation-and-deep-core-mining.md`: Rotary core drill rig, 3-tier vertical subterranean base excavation (Z = 0 to -95m), slag brick sintering, deep volcanic lava tube caverns & rare fissure mining.
   - `specs/39-lunar-frontier-home-base-life-support-solar-grids-and-farming.md`: Colony life-support infrastructure, dual-axis sun-tracking solar arrays, molten-salt night storage, closed-loop water/O2 refining, hydroponic algae bioreactors & colony export hauling.
   - `specs/40-mandalorian-nevarro-frontier.md`: Mandalorian Nevarro Frontier (M1) — Season 1 town walk & Z-6 jetpack flight, LunarWorldGenerator reuse, Beskar avatar & Playground lobby integration.
+  - `specs/44-mandalorian-android-mobile-ux-and-pwa.md`: Frontier Hunter (Mandalorian) Android mobile UX — floating virtual dual-sticks, full combat/utility touch cluster, tactile haptics, 1.5x DPR clamping, safe-area HUD, and fullscreen PWA.
 
 ## Lunar Frontier Multiplayer & Economy Subsystem (Spec 12)
 - `games/lunar-frontier/server/`: Fastify + `ws` server, SQLite schema, market pricing, 20Hz tick (`LunarServer.ts`, `Database.ts`).
