@@ -61,3 +61,39 @@ try {
 } catch (err) {
   failToPage((err as Error)?.message ?? String(err));
 }
+
+/**
+ * Spec 44 §2.5.4: PWA Service Worker registration (`./sw.js`).
+ *
+ * Guarded so headless Node / NullEngine smoke environments without a real
+ * `navigator` (or browsers with Service Workers disabled) no-op silently.
+ * Fire-and-forget so a failed SW never blocks the game boot.
+ */
+export function registerServiceWorker(): void {
+  const nav = (globalThis as { navigator?: Navigator }).navigator;
+  if (nav == null || !('serviceWorker' in nav) || nav.serviceWorker == null) {
+    return;
+  }
+  const register = (): void => {
+    nav.serviceWorker
+      .register('./sw.js')
+      .then(() => {
+        // eslint-disable-next-line no-console
+        console.log('[pwa] Service Worker registered');
+      })
+      .catch((err: unknown) => {
+        // eslint-disable-next-line no-console
+        console.warn('[pwa] Service Worker registration failed:', err);
+      });
+  };
+  if (typeof document !== 'undefined' && document.readyState === 'complete') {
+    register();
+  } else if (typeof globalThis.addEventListener === 'function') {
+    globalThis.addEventListener('load', register, { once: true });
+  } else {
+    register();
+  }
+}
+
+registerServiceWorker();
+

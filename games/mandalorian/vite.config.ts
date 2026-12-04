@@ -21,6 +21,9 @@ export default defineConfig({
   // Nginx sub-folder, GitHub Pages project pages).
   base: './',
   root: CLIENT_ROOT,
+  // Spec 44 §2.5.4: `public/` holds manifest.webmanifest, sw.js + PWA icons;
+  // Vite serves it at `/` in dev and copies it verbatim into `dist/`.
+  publicDir: resolve(PACKAGE_ROOT, 'public'),
   server: {
     host: '0.0.0.0',
     port: 5175,
