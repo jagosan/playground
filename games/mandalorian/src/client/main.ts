@@ -39,6 +39,11 @@ function boot(): HunterApp | null {
   const app = new HunterApp(engine, canvas);
   app.run();
 
+  // Spec 44 §2.3.1: on touch devices cap the render resolution at 1.5x DPR
+  // (3x phones otherwise raster ~10 MP/frame and thermal throttle). The
+  // window-resize handler below re-applies it via `app.resize()`.
+  app.applyDprClamp();
+
   (globalThis as HunterGlobal).__hunterApp = app;
 
   // Clean window-resize handling → keep the backbuffer in lock-step with the

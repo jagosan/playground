@@ -81,6 +81,7 @@ import type {
   HunterReticleState,
 } from '../ui/HunterHUD.ts';
 import { HunterAudioSystem } from '../audio/HunterAudioSystem.ts';
+import { HunterHaptics } from '../audio/HunterHaptics.ts';
 import {
   HunterInputArbiter,
   GAMEPAD_TRIGGER_THRESHOLD,
@@ -139,6 +140,29 @@ export const CAMERA_GROUND_CLEARANCE_M = 0.4;
 export const DISCOVERY_BANNER_DURATION_S = 3.5;
 /** Hard simulation delta clamp (Spec 41 Phase 2): dt <= 0.05 s. */
 export const MAX_FRAME_DT_S = 0.05;
+
+// ----------------------------------------------------------------------------
+// Mobile DPR clamp (Spec 44 §2.3.1)
+// ----------------------------------------------------------------------------
+
+/**
+ * Spec 44 §2.3.1: maximum device pixel ratio the renderer will follow on
+ * touch devices. 3x phones would otherwise raster ~10 MP/frame and thermal
+ * throttle below 15 FPS within minutes.
+ */
+export const MOBILE_DPR_CAP = 1.5;
+
+/**
+ * Pure Babylon hardware-scaling law for a given DPR: mobile clamps the
+ * device ratio to `MOBILE_DPR_CAP` (`1 / min(dpr, 1.5)`), desktop stays at
+ * level 1 (the engine's `adaptToDeviceRatio` already handles crisp HiDPI).
+ * Non-finite/non-positive DPRs fall back to 1.
+ */
+export function hardwareScalingLevel(dpr: number, isMobile: boolean): number {
+  if (!isMobile) return 1;
+  const d = Number.isFinite(dpr) && dpr > 0 ? dpr : 1;
+  return 1 / Math.min(d, MOBILE_DPR_CAP);
+}
 
 /** The three Spec 41 chase-camera presets, cycled by `[V]` / `[VIEW]`. */
 export type CameraPresetName = 'chase' | 'wide' | 'close';
@@ -426,6 +450,22 @@ export class HunterApp {
   /** Mobile touch overlay instance, or null while disabled. */
   public touchControls: HunterTouchControls | null = null;
 
+  // -- Tactile haptics + mobile UX surfaces (Spec 44 §2.3–2.4) --------------
+  /**
+   * Spec 44 §2.4 tactile feedback dispatcher (duck-typed `navigator.vibrate`;
+   * silent no-op on Node/NullEngine and iOS Safari). Swappable for smoke
+   * suites: `app.haptics = new HunterHaptics({ navigator: mock, ... })`.
+   */
+  public haptics: HunterHaptics = new HunterHaptics();
+  /** Rising-edge tracker for jetpack-ignition haptics. */
+  private _wasJetpacking = false;
+  /** `.hunter-portrait-hint` overlay element (touch devices only). */
+  private portraitHintEl: HTMLElement | null = null;
+  /** `#frontier-audio-unlock` tap-pill element (touch devices only). */
+  private audioUnlockEl: HTMLElement | null = null;
+  /** Detach hook for the audio-unlock pill listener + DOM node. */
+  private _detachAudioUnlock: (() => void) | null = null;
+
   /**
    * Create the application. Headless-safe: pass `null` (or omit) the canvas
    * for NullEngine smoke suites — DOM input/HUD mounting is then skipped.
@@ -527,6 +567,9 @@ export class HunterApp {
 
     if (canvas) {
       this.attachInputHandlers(canvas);
+      // Spec 44 §2.3.1: cap render resolution at 1.5x DPR on touch devices
+      // (no-op on desktop keyboards; re-applied on every `resize`).
+      this.applyDprClamp();
       // Spec 41 Phase 3: auto-activate the mobile overlay on touch devices
       // (or when the URL carries the ?touch=1 force flag).
       const search =
@@ -535,7 +578,11 @@ export class HunterApp {
           : undefined;
       if (isTouchDevice() || touchModeRequested(search)) {
         this.enableTouchControls();
+        // Spec 44 §2.3.3: first-tap Web Audio + Fullscreen unlock pill.
+        this.mountAudioUnlockPill();
       }
+      // Spec 44 §2.3.2: "rotate to landscape" hint on real touch devices.
+      this.mountPortraitHint();
     }
     this.syncAvatar(1 / 60);
     this.pushHudFrame();
@@ -717,6 +764,8 @@ export class HunterApp {
         },
         onSprintToggle: (latched) => {
           this._touchSprintLatched = latched;
+          // Spec 44 §2.4: [⚡ RUN] latch flip gets a UI tap tick.
+          this.haptics.uiTap();
         },
         onInteractPress: () => {
           this._touchInteractPressed = true;
@@ -731,6 +780,145 @@ export class HunterApp {
     );
     this.touchControls = controls;
     return controls;
+  }
+
+  // ==========================================================================
+  // MOBILE UX: DPR CLAMP, AUDIO/FULLSCREEN GATE, PORTRAIT HINT (Spec 44 §2.3)
+  // ==========================================================================
+
+  /** True when the current viewport should receive mobile treatment (§2.3). */
+  private isMobileViewport(): boolean {
+    const search =
+      typeof location !== 'undefined' && typeof location.search === 'string'
+        ? location.search
+        : undefined;
+    return isTouchDevice() || touchModeRequested(search);
+  }
+
+  /**
+   * Spec 44 §2.3.1: clamp the engine backbuffer to `1 / min(DPR, 1.5)` on
+   * touch devices so 3x phones raster ~2.4 MP instead of ~10 MP per frame.
+   * Headless-safe: `NullEngine` accepts scaling calls, the `window` read is
+   * feature-guarded, and smoke suites may pass explicit `dprOverride` /
+   * `mobileOverride` values. Returns the applied scaling level.
+   */
+  public applyDprClamp(dprOverride?: number, mobileOverride?: boolean): number {
+    const mobile = mobileOverride ?? this.isMobileViewport();
+    const dpr =
+      dprOverride ??
+      (typeof window !== 'undefined' && Number.isFinite(window.devicePixelRatio)
+        ? window.devicePixelRatio
+        : 1);
+    const level = hardwareScalingLevel(dpr, mobile);
+    this.engine.setHardwareScalingLevel(level);
+    return level;
+  }
+
+  /**
+   * Spec 44 §2.3.3: mount the non-intrusive `#frontier-audio-unlock` tap pill
+   * (browser-only, idempotent). First tap resumes the `HunterAudioSystem`
+   * Web Audio context, best-effort `requestFullscreen()` on the document
+   * element, and hides the pill. Returns the element (tests) or null.
+   */
+  public mountAudioUnlockPill(): HTMLElement | null {
+    if (typeof document === 'undefined' || typeof document.createElement !== 'function') {
+      return null;
+    }
+    if (this.audioUnlockEl) return this.audioUnlockEl;
+    const pill = document.createElement('div');
+    pill.id = 'frontier-audio-unlock';
+    pill.className = 'hunter-audio-unlock-pill';
+    pill.textContent = '\u{1F50A} Tap to Enable Audio & Fullscreen';
+    pill.setAttribute('role', 'button');
+    pill.setAttribute('aria-label', 'Enable audio and fullscreen');
+
+    const onDown = (e: Event): void => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.unlockAudioAndFullscreen();
+    };
+    pill.addEventListener('pointerdown', onDown, { passive: false });
+    document.body.appendChild(pill);
+    this.audioUnlockEl = pill;
+    this._detachAudioUnlock = () => {
+      pill.removeEventListener('pointerdown', onDown);
+      if (pill.parentNode) pill.parentNode.removeChild(pill);
+    };
+    return pill;
+  }
+
+  /**
+   * Audio + Fullscreen unlock action bound to the pill's first tap:
+   * resumes the Web Audio context, requests fullscreen (silently caught —
+   * Android Chrome requires the gesture, desktop/unsupported hosts reject),
+   * and hides the pill. Also callable programmatically by smoke suites.
+   */
+  public unlockAudioAndFullscreen(): void {
+    this.haptics.uiTap();
+    void this.audio.unlock();
+    try {
+      if (typeof document !== 'undefined') {
+        const root = document.documentElement;
+        if (
+          root &&
+          typeof root.requestFullscreen === 'function' &&
+          document.fullscreenElement !== root
+        ) {
+          const req = root.requestFullscreen();
+          if (req && typeof req.catch === 'function') req.catch(() => undefined);
+        }
+      }
+    } catch {
+      // Fullscreen unsupported/denied — the game stays fully playable.
+    }
+    this.audioUnlockEl?.classList.add('is-hidden');
+  }
+
+  /**
+   * Spec 44 §2.3.2: mount the `.hunter-portrait-hint` banner
+   * ("Rotate device to landscape for best play") on real touch devices.
+   * Visibility is driven by {@link updatePortraitHint} on actual viewport
+   * dimensions (re-run on every `resize`). Idempotent; returns the element
+   * or null on non-touch / headless hosts.
+   */
+  public mountPortraitHint(): HTMLElement | null {
+    if (typeof document === 'undefined' || typeof document.createElement !== 'function') {
+      return null;
+    }
+    if (!isTouchDevice()) return null;
+    if (this.portraitHintEl) return this.portraitHintEl;
+    const el = document.createElement('div');
+    el.className = 'hunter-portrait-hint';
+    el.textContent = 'Rotate device to landscape for best play';
+    el.setAttribute('aria-hidden', 'true');
+    document.body.appendChild(el);
+    this.portraitHintEl = el;
+    this.updatePortraitHint();
+    return el;
+  }
+
+  /**
+   * Show the portrait hint while `innerHeight > innerWidth` (touch devices),
+   * hide otherwise. Explicit dimensions are injectable for headless tests.
+   * Returns whether the hint is currently in portrait state.
+   */
+  public updatePortraitHint(innerHeight?: number, innerWidth?: number): boolean {
+    const el = this.portraitHintEl;
+    if (!el) return false;
+    const h =
+      innerHeight ??
+      (typeof window !== 'undefined' && Number.isFinite(window.innerHeight)
+        ? window.innerHeight
+        : 0);
+    const w =
+      innerWidth ??
+      (typeof window !== 'undefined' && Number.isFinite(window.innerWidth)
+        ? window.innerWidth
+        : 0);
+    const portrait = h > w;
+    if (portrait) el.classList.add('is-visible');
+    else el.classList.remove('is-visible');
+    return portrait;
   }
 
   // ==========================================================================
@@ -756,6 +944,7 @@ export class HunterApp {
    * and the HUD `[🎥 VIEW]` button. Returns the newly-active preset name.
    */
   public cycleCameraPreset(): CameraPresetName {
+    this.haptics.uiTap();
     this.cameraPreset = nextCameraPreset(this.cameraPreset);
     this.cameraPitch = CAMERA_PRESETS[this.cameraPreset].pitchRad;
     return this.cameraPreset;
@@ -766,6 +955,7 @@ export class HunterApp {
    * controls stay active regardless of HUD visibility (Spec 44 §2.2).
    */
   public toggleHud(): void {
+    this.haptics.uiTap();
     this.hud.toggleVisibility();
   }
 
@@ -894,6 +1084,7 @@ export class HunterApp {
     this.nextBoltId += 1;
     this.bolts.push(bolt);
     this.audio.playBlasterBolt();
+    this.haptics.blasterFire();
     return bolt;
   }
 
@@ -914,6 +1105,7 @@ export class HunterApp {
     this.nextBirdId += launched.length;
     this.missiles.push(...launched);
     this.audio.playMicroMissileSalvo();
+    this.haptics.birdsSalvo();
     return launched;
   }
 
@@ -923,6 +1115,8 @@ export class HunterApp {
    * into audio feedback and returns them to the caller.
    */
   public interact(): QuestEvent[] {
+    // Spec 44 §2.4: [🤝 USE] press gets a UI tap tick.
+    this.haptics.uiTap();
     const events = this.quest.tryInteract(this.hunter);
     return this.handleQuestEvents(events);
   }
@@ -1085,6 +1279,13 @@ export class HunterApp {
       null,
     );
 
+    // Spec 44 §2.4: jetpack-ignition rumble strictly on the rising edge
+    // (hold keeps vibrating only the initial [15, 30, 20] pattern).
+    if (this.hunter.isJetpacking && !this._wasJetpacking) {
+      this.haptics.jetpackIgnite();
+    }
+    this._wasJetpacking = this.hunter.isJetpacking;
+
     // 3. Combat timers + kid-friendly respawn state machine.
     updateHunterCombat(this.combat, step, this.gameTime);
     const respawn = updateHunterRespawn(this.combat, step);
@@ -1116,6 +1317,9 @@ export class HunterApp {
       for (const impact of enemyStep.impacts) {
         if (impact.kind === 'hunter' && impact.damageResult?.deflected) {
           this.audio.playTitaniumDeflect();
+        } else if (impact.kind === 'hunter') {
+          // Spec 44 §2.4: taking an undeflected hit → heavy thump.
+          this.haptics.hitImpact();
         }
       }
 
@@ -1125,7 +1329,11 @@ export class HunterApp {
       const boltStep = stepBlasterBolts(this.bolts, step, this.colliders, targets);
       this.bolts = boltStep.bolts;
       for (const impact of boltStep.impacts) {
-        if (impact.kind === 'enemy') this._hitmarkerTimer = HITMARKER_DURATION_S;
+        if (impact.kind === 'enemy') {
+          this._hitmarkerTimer = HITMARKER_DURATION_S;
+          // Spec 44 §2.4: landed shot → 40 ms thump (throttled ≥200 ms).
+          this.haptics.hitImpact();
+        }
       }
 
       const missileStep = stepMicroMissileProjectiles(
@@ -1136,7 +1344,10 @@ export class HunterApp {
       );
       this.missiles = missileStep.missiles;
       for (const impact of missileStep.impacts) {
-        if (impact.kind === 'enemy') this._hitmarkerTimer = HITMARKER_DURATION_S;
+        if (impact.kind === 'enemy') {
+          this._hitmarkerTimer = HITMARKER_DURATION_S;
+          this.haptics.hitImpact();
+        }
       }
     }
 
@@ -1192,10 +1403,15 @@ export class HunterApp {
   }
 
   /**
-   * Resize the engine backbuffer to its canvas (window-resize hook).
+   * Resize the engine backbuffer to its canvas (window-resize hook). The
+   * Spec 44 §2.3.1 DPR clamp is re-applied because `engine.resize()` resets
+   * hardware scaling to 1, and the portrait hint re-evaluated because the
+   * orientation may have flipped.
    */
   resize(): void {
     this.engine.resize();
+    this.applyDprClamp();
+    this.updatePortraitHint();
   }
 
   /** Tear down input listeners, meshes, audio, and the scene. */
@@ -1203,6 +1419,17 @@ export class HunterApp {
     if (this._detachInput) {
       this._detachInput();
       this._detachInput = null;
+    }
+    if (this._detachAudioUnlock) {
+      this._detachAudioUnlock();
+      this._detachAudioUnlock = null;
+    }
+    this.audioUnlockEl = null;
+    if (this.portraitHintEl) {
+      if (this.portraitHintEl.parentNode) {
+        this.portraitHintEl.parentNode.removeChild(this.portraitHintEl);
+      }
+      this.portraitHintEl = null;
     }
     if (this.touchControls) {
       this.touchControls.dispose();

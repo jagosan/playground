@@ -514,3 +514,290 @@
   right: 22px;
   bottom: 48px;
 }
+
+/* ==========================================================================
+   Spec 44 Phase 2 (TASK-PLAY-091b): safe-area-safe HUD, compact compact
+   landscape rules, floating look-stick visuals, the full Spec 44 §2.2 touch
+   action cluster layout, the rotate-to-landscape portrait hint, and the
+   first-tap #frontier-audio-unlock pill (Web Audio + requestFullscreen).
+
+   Every anchored panel composes its edge padding as
+   `max(<baseline>, env(safe-area-inset-*, 0px) + <slack>)` so notches, the
+   Android status bar, and iOS home indicators never occlude telemetry or
+   steal thumb targets. index.html ships `viewport-fit=cover` to feed env().
+   ========================================================================== */
+
+/* --- §2.3.2 corner/edge panel safe-area anchoring ------------------------- */
+.hunter-landmarks {
+  top: max(16px, calc(env(safe-area-inset-top, 0px) + 8px));
+  left: max(16px, calc(env(safe-area-inset-left, 0px) + 8px));
+}
+
+.hunter-bounty-panel {
+  top: max(16px, calc(env(safe-area-inset-top, 0px) + 8px));
+  right: max(16px, calc(env(safe-area-inset-right, 0px) + 8px));
+}
+
+.hunter-jetpack-panel {
+  bottom: max(24px, calc(env(safe-area-inset-bottom, 0px) + 12px));
+}
+
+.hunter-controls-hint {
+  bottom: max(16px, calc(env(safe-area-inset-bottom, 0px) + 8px));
+  right: max(16px, calc(env(safe-area-inset-right, 0px) + 8px));
+}
+
+.hunter-combat-panel {
+  left: max(16px, calc(env(safe-area-inset-left, 0px) + 8px));
+  bottom: max(110px, calc(env(safe-area-inset-bottom, 0px) + 96px));
+}
+
+.hunter-touch-cluster {
+  bottom: max(16px, calc(env(safe-area-inset-bottom, 0px) + 8px));
+}
+
+.hunter-touch-cluster.left {
+  left: max(16px, calc(env(safe-area-inset-left, 0px) + 8px));
+}
+
+.hunter-touch-cluster.right {
+  right: max(16px, calc(env(safe-area-inset-right, 0px) + 8px));
+}
+
+/* --- floating right look stick (§2.1 nub visuals, k=260/c=20 spring) ------ */
+.frontier-touch-look-base {
+  position: absolute;
+  width: 108px;   /* 2 x LOOK_MAX_RADIUS_PX (54) */
+  height: 108px;
+  border-radius: 50%;
+  border: 2px dashed rgba(192, 199, 200, 0.35);
+  background: rgba(20, 22, 24, 0.25);
+  display: none;
+  pointer-events: none;
+  touch-action: none;
+}
+
+.frontier-touch-look-base.is-active {
+  display: block;
+}
+
+.frontier-touch-look-nub {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 44px;
+  height: 44px;
+  margin: -22px 0 0 -22px;
+  border-radius: 50%;
+  background: rgba(192, 199, 200, 0.42);
+  border: 2px solid rgba(217, 164, 65, 0.75);
+  box-shadow: 0 0 10px rgba(217, 164, 65, 0.25);
+  will-change: transform; /* damped-spring return animates compositor-side */
+}
+
+/* --- §2.2 full action cluster: >=52px targets, 12px gaps ------------------- */
+/* Upgrade the shared pill to guarantee 52x52 minimum touch targets. */
+.frontier-touch-action-btn {
+  min-width: 52px;
+  min-height: 52px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.frontier-touch-action-btn.is-active {
+  background: rgba(245, 158, 11, 0.32);
+  border-color: #f59e0b;
+  color: #fff7dc;
+}
+
+/* Combat column (right thumb, bottom-up: FIRE → BIRDS → JET). Positions
+   compose safe-area insets so the gesture bar never swallows a tap. */
+.frontier-touch-fire-btn {
+  right: max(22px, calc(env(safe-area-inset-right, 0px) + 10px));
+  bottom: max(48px, calc(env(safe-area-inset-bottom, 0px) + 8px));
+  border-color: rgba(239, 68, 68, 0.85);
+  color: #fecaca;
+}
+
+.frontier-touch-birds-btn {
+  right: max(22px, calc(env(safe-area-inset-right, 0px) + 10px));
+  bottom: max(112px, calc(env(safe-area-inset-bottom, 0px) + 72px));
+  border-color: rgba(245, 158, 11, 0.85);
+  color: #fde68a;
+}
+
+.frontier-touch-jet-btn {
+  right: max(22px, calc(env(safe-area-inset-right, 0px) + 10px));
+  bottom: max(176px, calc(env(safe-area-inset-bottom, 0px) + 136px));
+  border-color: rgba(239, 68, 68, 0.85);
+  color: #fecaca;
+}
+
+/* Utility row (bottom edge, left of FIRE): VIEW then UI. */
+.frontier-touch-view-btn {
+  right: max(116px, calc(env(safe-area-inset-right, 0px) + 104px));
+  bottom: max(48px, calc(env(safe-area-inset-bottom, 0px) + 8px));
+}
+
+.frontier-touch-ui-btn {
+  right: max(196px, calc(env(safe-area-inset-right, 0px) + 184px));
+  bottom: max(48px, calc(env(safe-area-inset-bottom, 0px) + 8px));
+}
+
+/* Sprint latch rides the left thumb quadrant (opposite the move stick's
+   dynamic origin, clear of the combat panel above). */
+.frontier-touch-sprint-btn {
+  left: max(22px, calc(env(safe-area-inset-left, 0px) + 10px));
+  bottom: max(48px, calc(env(safe-area-inset-bottom, 0px) + 8px));
+  border-color: rgba(34, 197, 94, 0.8);
+  color: #bbf7d0;
+}
+
+.frontier-touch-sprint-btn.is-active {
+  background: rgba(34, 197, 94, 0.34);
+  border-color: #22c55e;
+  color: #ecfdf5;
+}
+
+/* USE (interact) sits beside BIRDS so quest prompts stay thumb-reachable. */
+.frontier-touch-interact-btn {
+  right: max(116px, calc(env(safe-area-inset-right, 0px) + 104px));
+  bottom: max(112px, calc(env(safe-area-inset-bottom, 0px) + 72px));
+  border-color: rgba(34, 197, 94, 0.8);
+  color: #bbf7d0;
+}
+
+/* --- §2.3.2 portrait orientation hint (touch devices, JS-gated) ----------- */
+.hunter-portrait-hint {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(2, 6, 14, 0.88);
+  color: #fde68a;
+  font-family: inherit;
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-align: center;
+  pointer-events: none;
+}
+
+.hunter-portrait-hint.is-visible {
+  display: flex;
+}
+
+/* --- §2.3.3 first-tap audio + fullscreen unlock pill ---------------------- */
+#frontier-audio-unlock.hunter-audio-unlock-pill {
+  position: fixed;
+  left: 50%;
+  top: 18%;
+  transform: translateX(-50%);
+  z-index: 70;
+  pointer-events: auto;
+  touch-action: manipulation;
+  padding: 14px 22px;
+  border-radius: 999px;
+  border: 2px solid rgba(217, 164, 65, 0.9);
+  background: rgba(20, 22, 24, 0.85);
+  color: #fde68a;
+  font-family: inherit;
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  animation: hunter-pulse 1.4s ease-in-out infinite;
+}
+
+#frontier-audio-unlock.is-hidden {
+  display: none;
+  animation: none;
+}
+
+/* --- §2.3.2 compact landscape / coarse-pointer rules ---------------------- */
+/* On ≤520px-tall phones (and any coarse-pointer device) trim panel padding,
+   fonts, and widths so the central 3D viewport stays clear for gameplay. */
+@media (max-height: 520px), (pointer: coarse) {
+  .hunter-panel {
+    padding: 8px;
+    border-width: 1px;
+    border-radius: 6px;
+  }
+
+  .hunter-landmarks {
+    min-width: 150px;
+  }
+
+  .hunter-landmarks h3 {
+    font-size: 11px;
+    margin-bottom: 4px;
+  }
+
+  .hunter-landmarks li {
+    font-size: 10px;
+    margin-bottom: 2px;
+  }
+
+  .hunter-jetpack-panel {
+    min-width: 200px;
+  }
+
+  .hunter-fuel-bar-container {
+    height: 12px;
+    margin-bottom: 4px;
+  }
+
+  .hunter-altitude-readout {
+    font-size: 13px;
+  }
+
+  .hunter-bounty-panel {
+    width: 220px;
+    padding: 6px 8px;
+    gap: 4px;
+  }
+
+  .hunter-objective-title {
+    font-size: 10px;
+  }
+
+  .hunter-enemy-counter {
+    font-size: 11px;
+  }
+
+  .hunter-ledger-row {
+    font-size: 10px;
+    gap: 10px;
+  }
+
+  .hunter-combat-panel {
+    width: 220px;
+    padding: 6px 8px;
+    gap: 4px;
+  }
+
+  .hunter-bar-label {
+    width: 44px;
+    font-size: 9px;
+  }
+
+  .hunter-interact-prompt {
+    font-size: 12px;
+    padding: 6px 12px;
+  }
+
+  .hunter-discovery-banner {
+    font-size: 13px;
+    padding: 8px 16px;
+  }
+
+  /* Keyboard-only hints are noise on touch devices. */
+  .hunter-controls-hint {
+    display: none;
+  }
+}
