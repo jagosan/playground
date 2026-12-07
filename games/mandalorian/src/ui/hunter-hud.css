@@ -449,7 +449,7 @@
   position: fixed;
   inset: 0;
   z-index: 45;
-  pointer-events: none;
+  pointer-events: auto;
   touch-action: none;
   user-select: none;
   -webkit-user-select: none;
@@ -472,8 +472,7 @@
   display: block;
 }
 
-.frontier-touch-stick-base::after {
-  content: '';
+.frontier-touch-stick-knob {
   position: absolute;
   left: 50%;
   top: 50%;
@@ -483,6 +482,7 @@
   border-radius: 50%;
   background: rgba(192, 199, 200, 0.4);
   border: 2px solid rgba(217, 164, 65, 0.75);
+  will-change: transform;
 }
 
 /* Action buttons: JET hold + VIEW tap, bottom-right thumb reach. */

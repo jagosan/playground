@@ -707,11 +707,13 @@ export class HunterTouchControls {
     const stickBase = document.createElement('div');
     stickBase.className = 'frontier-touch-stick-base';
     const stickKnob = document.createElement('div');
+    stickKnob.className = 'frontier-touch-stick-knob';
     stickBase.appendChild(stickKnob);
 
     const lookBase = document.createElement('div');
     lookBase.className = 'frontier-touch-look-base';
     const lookNub = document.createElement('div');
+    lookNub.className = 'frontier-touch-look-nub';
     lookBase.appendChild(lookNub);
 
     // Spec 44 §2.2 action cluster: id / label / aria-label per button.
@@ -782,15 +784,26 @@ export class HunterTouchControls {
       return out;
     };
     const onDown = (e: PointerEvent): void => {
+      e.preventDefault();
       this.pointerDown(e.pointerId, e.clientX, e.clientY, rects());
-      this.overlay?.setPointerCapture?.(e.pointerId);
+      try {
+        this.overlay?.setPointerCapture?.(e.pointerId);
+      } catch {
+        // Synthetic or cancelled pointer IDs may throw InvalidStateError.
+      }
     };
     const onMoveEv = (e: PointerEvent): void => {
+      e.preventDefault();
       this.pointerMove(e.pointerId, e.clientX, e.clientY);
     };
     const onUp = (e: PointerEvent): void => {
+      e.preventDefault();
       this.pointerUp(e.pointerId);
-      this.overlay?.releasePointerCapture?.(e.pointerId);
+      try {
+        this.overlay?.releasePointerCapture?.(e.pointerId);
+      } catch {
+        // Ignore if pointer was never captured.
+      }
     };
     overlay.addEventListener('pointerdown', onDown, { passive: false });
     overlay.addEventListener('pointermove', onMoveEv, { passive: false });
