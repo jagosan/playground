@@ -27,6 +27,15 @@
  *      PNG icon files exist and validate, plus `vite build` emits them into
  *      `dist/` and all tracked files pass strict IP hygiene.
  *
+ * Spec 45 Phase 3 (TASK-PLAY-092c) build-gate extension:
+ *   6. Circular glassmorphic action discs (`specs/45-...-touch-visual-polish.md`):
+ *      all 7 buttons render `.frontier-touch-action-icon` +
+ *      `.frontier-touch-action-label` spans with bracket-free FIRE/BIRDS/
+ *      JET/RUN/USE/VIEW/UI text, `hunter-hud.css` enforces
+ *      `border-radius: 50%` on `.frontier-touch-action-btn`, the compact
+ *      `@media` collapses `.hunter-landmarks ul`, and the top-right utility
+ *      row coordinates (`#btn-touch-ui` / `#btn-touch-view`) never overlap.
+ *
  * Run:
  *   npx tsx scripts/smoke-frontier-android-ux.ts   (from games/mandalorian)
  *   npx tsx games/mandalorian/scripts/smoke-frontier-android-ux.ts (from root)
@@ -55,6 +64,7 @@ import {
   lookVelocityFromOffset,
   dampedSpringStep,
   hitTestActionButtons,
+  TOUCH_ACTION_BUTTON_SPECS,
   BUTTON_CLAIM_SLOP_PX,
   LOOK_DEADZONE_PX,
   LOOK_MAX_RADIUS_PX,
@@ -992,10 +1002,262 @@ await (async () => {
 })();
 
 // ===========================================================================
+// 6. SPEC 45 PHASE 3 BUILD GATE: BRACKET-FREE ICON/LABEL DISC DOM,
+//    GLASSMORPHIC DISC CSS, LANDMARKS LIST COLLAPSE & NON-OVERLAPPING
+//    TOP-RIGHT UTILITY COORDINATES
+//    (specs/45-mandalorian-mobile-hud-and-touch-visual-polish.md §2.1–2.2)
+// ===========================================================================
+section('6. Spec 45 Gate: Icon/Label Disc DOM (zero brackets), border-radius: 50% CSS, landmarks collapse, utility non-overlap');
+await (async () => {
+  // 6A. Pure single-source-of-truth spec table (NullEngine-safe data).
+  const expectedDiscLabels = ['FIRE', 'BIRDS', 'JET', 'RUN', 'USE', 'VIEW', 'UI'];
+  check(
+    TOUCH_ACTION_BUTTON_SPECS.length === 7,
+    '6.1 TOUCH_ACTION_BUTTON_SPECS enumerates exactly 7 action discs',
+  );
+  const discLabels = TOUCH_ACTION_BUTTON_SPECS.map((s) => s.label);
+  check(
+    expectedDiscLabels.every((l) => discLabels.includes(l)) &&
+      discLabels.every((l) => expectedDiscLabels.includes(l)),
+    `6.2 Disc labels are exactly FIRE/BIRDS/JET/RUN/USE/VIEW/UI (got ${discLabels.join(',')})`,
+  );
+  check(
+    TOUCH_ACTION_BUTTON_SPECS.every(
+      (s) =>
+        !s.label.includes('[') && !s.label.includes(']') &&
+        !s.icon.includes('[') && !s.icon.includes(']') &&
+        !s.ariaLabel.includes('[') && !s.ariaLabel.includes(']'),
+    ),
+    '6.3 Zero [ ] square brackets across all disc icons, labels, and aria-labels',
+  );
+  const discIds = TOUCH_ACTION_BUTTON_SPECS.map((s) => s.id);
+  check(
+    new Set(discIds).size === 7 && discIds.every((id) => id.startsWith('btn-touch-')),
+    '6.4 All 7 disc element ids are unique btn-touch-* ids',
+  );
+
+  // 6B. Synthetic DOM render (no real browser/canvas): every mounted button
+  // carries exactly one .frontier-touch-action-icon span + one
+  // .frontier-touch-action-label span with the spec glyph/label text and no
+  // bracketed visible text anywhere on the disc.
+  interface MiniEl {
+    id: string;
+    tagName: string;
+    className: string;
+    textContent: string;
+    style: Record<string, string>;
+    parentNode: MiniEl | null;
+    children: MiniEl[];
+    setAttribute: (k: string, v: string) => void;
+    getAttribute: (k: string) => string | null;
+    appendChild: (c: MiniEl) => MiniEl;
+    removeChild: (c: MiniEl) => MiniEl;
+    addEventListener: (t: string, fn: (e: unknown) => void, opts?: unknown) => void;
+    removeEventListener: (t: string, fn: (e: unknown) => void) => void;
+  }
+  function createMiniEl(tag = 'div'): MiniEl {
+    const attrs = new Map<string, string>();
+    const el: MiniEl = {
+      id: '',
+      tagName: tag.toUpperCase(),
+      className: '',
+      textContent: '',
+      style: {},
+      parentNode: null,
+      children: [],
+      setAttribute: (k: string, v: string) => void attrs.set(k, v),
+      getAttribute: (k: string) => attrs.get(k) ?? null,
+      appendChild: (c: MiniEl) => {
+        c.parentNode = el;
+        el.children.push(c);
+        return c;
+      },
+      removeChild: (c: MiniEl) => {
+        const idx = el.children.indexOf(c);
+        if (idx >= 0) el.children.splice(idx, 1);
+        c.parentNode = null;
+        return c;
+      },
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+    };
+    return el;
+  }
+
+  const prevDoc = (globalThis as { document?: unknown }).document;
+  const synthBody = createMiniEl('body');
+  Object.defineProperty(globalThis, 'document', {
+    value: {
+      body: synthBody,
+      documentElement: createMiniEl('html'),
+      createElement: (tag: string) => createMiniEl(tag),
+    },
+    configurable: true,
+  });
+
+  try {
+    const discControls = new HunterTouchControls(
+      { container: synthBody as unknown as HTMLElement },
+      {},
+    );
+    const discOverlay = synthBody.children.find((c) => c.id === 'frontier-touch-controls');
+    check(
+      discOverlay !== undefined,
+      '6.5 Spec 45 buildDom mounts #frontier-touch-controls overlay under synthetic DOM',
+    );
+
+    let allDiscsClean = discOverlay !== undefined;
+    for (const spec of TOUCH_ACTION_BUTTON_SPECS) {
+      const btn = discOverlay?.children.find((c) => c.id === spec.id);
+      const iconSpan = btn?.children.find((c) => c.className === 'frontier-touch-action-icon');
+      const labelSpan = btn?.children.find((c) => c.className === 'frontier-touch-action-label');
+      const visibleText = btn !== undefined
+        ? btn.textContent + btn.children.map((c) => c.textContent).join('')
+        : '[missing]';
+      const ok =
+        btn !== undefined &&
+        btn.tagName === 'BUTTON' &&
+        btn.className.includes('frontier-touch-action-btn') &&
+        iconSpan !== undefined &&
+        iconSpan.tagName === 'SPAN' &&
+        iconSpan.textContent === spec.icon &&
+        labelSpan !== undefined &&
+        labelSpan.tagName === 'SPAN' &&
+        labelSpan.textContent === spec.label &&
+        btn.getAttribute('aria-label') === spec.ariaLabel &&
+        !visibleText.includes('[') &&
+        !visibleText.includes(']');
+      if (!ok) {
+        allDiscsClean = false;
+        console.error(`      (disc ${spec.id}: btn=${btn !== undefined} icon=${iconSpan?.textContent ?? 'none'} label=${labelSpan?.textContent ?? 'none'})`);
+      }
+    }
+    check(
+      allDiscsClean,
+      '6.6 All 7 discs render <span.frontier-touch-action-icon> + <span.frontier-touch-action-label> with correct glyph/label and zero [ ] brackets',
+    );
+    discControls.dispose();
+  } finally {
+    if (prevDoc === undefined) {
+      delete (globalThis as { document?: unknown }).document;
+    } else {
+      Object.defineProperty(globalThis, 'document', { value: prevDoc, configurable: true });
+    }
+  }
+
+  // 6C. hunter-hud.css structural gate: brace-matched rule extraction.
+  const hudCssText = readPkgText('src/ui/hunter-hud.css');
+
+  function cssRuleBlock(css: string, selector: string): string | null {
+    const esc = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const re = new RegExp(`(^|[\\s,>~+])${esc}\\s*\\{`, 'm');
+    const m = re.exec(css);
+    if (!m) return null;
+    const openIdx = m.index + m[0].length - 1; // index of '{'
+    let depth = 0;
+    for (let i = openIdx; i < css.length; i += 1) {
+      const ch = css[i];
+      if (ch === '{') depth += 1;
+      else if (ch === '}') {
+        depth -= 1;
+        if (depth === 0) return css.slice(openIdx + 1, i);
+      }
+    }
+    return null;
+  }
+
+  const discRule = cssRuleBlock(hudCssText, '.frontier-touch-action-btn');
+  check(
+    discRule !== null &&
+      /border-radius:\s*50%\s*;/.test(discRule ?? '') &&
+      discRule!.includes('padding: 0') &&
+      discRule!.includes('flex-direction: column') &&
+      discRule!.includes('backdrop-filter: blur(6px)'),
+    '6.7 .frontier-touch-action-btn enforces border-radius: 50%, padding: 0, flex column & backdrop-filter: blur(6px)',
+  );
+
+  const mediaBlock = cssRuleBlock(
+    hudCssText,
+    '@media (max-height: 520px), (pointer: coarse)',
+  );
+  const landmarksUlRule = mediaBlock !== null
+    ? cssRuleBlock(mediaBlock, '.hunter-landmarks ul')
+    : null;
+  check(
+    mediaBlock !== null && landmarksUlRule !== null && /display:\s*none\s*;/.test(landmarksUlRule),
+    '6.8 Compact @media (max-height: 520px), (pointer: coarse) collapses .hunter-landmarks ul with display: none',
+  );
+
+  // 6C-iii. Top-right utility row coordinates: UI and VIEW share the same
+  // top line and their right-edge bands [right, right + width] must not
+  // overlap (base px of the max(...) fallback chain, safe-area-inset = 0).
+  const uiRule = cssRuleBlock(hudCssText, '#btn-touch-ui');
+  const viewRule = cssRuleBlock(hudCssText, '#btn-touch-view');
+  check(
+    uiRule !== null && viewRule !== null,
+    '6.9 Top-right utility id rules #btn-touch-ui and #btn-touch-view exist',
+  );
+
+  const numIn = (re: RegExp, text: string | null): number =>
+    text === null ? NaN : Number(re.exec(text)?.[1] ?? NaN);
+  const uiWidth = numIn(/width:\s*([\d.]+)px/, uiRule);
+  const viewWidth = numIn(/width:\s*([\d.]+)px/, viewRule);
+  const uiRight = numIn(/right:\s*max\(\s*([\d.]+)px/, uiRule);
+  const viewRight = numIn(/right:\s*max\(\s*([\d.]+)px/, viewRule);
+  const uiTop = (/top:\s*max\(\s*([\d.]+)px/.exec(uiRule ?? '')?.[1] ?? 'NaN');
+  const viewTop = (/top:\s*max\(\s*([\d.]+)px/.exec(viewRule ?? '')?.[1] ?? 'NaN');
+
+  const uiBandEnd = uiRight + uiWidth; // distance band from right edge
+  const viewBandEnd = viewRight + viewWidth;
+  // For disjoint bands exactly one term is positive (the gap); for
+  // overlapping bands both are negative.
+  const gapPx = Math.max(viewRight - uiBandEnd, uiRight - viewBandEnd);
+  const bandsOverlap = gapPx < 0;
+
+  check(
+    Number.isFinite(uiWidth) &&
+      Number.isFinite(viewWidth) &&
+      uiWidth <= 48 &&
+      viewWidth <= 48,
+    `6.10 Utility discs stay compact 48px-class (UI ${uiWidth}px, VIEW ${viewWidth}px)`,
+  );
+  check(
+    !bandsOverlap && gapPx >= 6,
+    `6.11 Top-right utility bands UI [${uiRight}..${uiBandEnd}] and VIEW [${viewRight}..${viewBandEnd}] px from right edge do NOT overlap (gap ${gapPx}px)`,
+  );
+  check(
+    uiTop === viewTop && Number(uiTop) >= 70,
+    `6.12 UI and VIEW share one utility row at top base ${uiTop}px (below compact bounty header, zero overlap with jetpack bar)`,
+  );
+
+  // 6D. Spec 45 §2.1.3 thumb-arc disc geometry (grounded against the spec table).
+  const arcSpecs: Array<[string, number]> = [
+    ['#btn-touch-fire', 72],
+    ['#btn-touch-jet', 60],
+    ['#btn-touch-birds', 58],
+    ['#btn-touch-interact', 54],
+  ];
+  const arcOk = arcSpecs.every(([id, size]) => {
+    const rule = cssRuleBlock(hudCssText, id);
+    const w = numIn(/width:\s*([\d.]+)px/, rule);
+    const h = numIn(/height:\s*([\d.]+)px/, rule);
+    if (w !== size || h !== size) {
+      console.error(`      (${id}: got ${w}x${h}, expected ${size}x${size})`);
+      return false;
+    }
+    return true;
+  });
+  check(
+    arcOk,
+    '6.13 Combat thumb-arc discs match Spec 45 geometry: FIRE 72, JET 60, BIRDS 58, USE 54 (square, circular via border-radius: 50%)',
+  );
+})();
+
+// ===========================================================================
 // SUMMARY
 // ===========================================================================
 if (failures > 0) {
   console.error(`\n❌ FAIL: ${failures}/${checks} checks failed in smoke-frontier-android-ux.ts`);
   process.exit(1);
 }
-console.log(`\n✅ PASS: All ${checks}/${checks} checks passed in smoke-frontier-android-ux.ts (Spec 44 Phase 4).`);
+console.log(`\n✅ PASS: All ${checks}/${checks} checks passed in smoke-frontier-android-ux.ts (Spec 44 Phase 4 + Spec 45 Phase 3 gate).`);
