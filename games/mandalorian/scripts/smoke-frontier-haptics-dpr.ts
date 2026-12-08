@@ -309,7 +309,9 @@ function norm(p: number | number[]): string {
 }
 
 // ===========================================================================
-// D. hunter-hud.css contract (Spec 44 Phase 2 selectors).
+// D. hunter-hud.css contract (Spec 44 Phase 2 selectors; D10–D15 upgraded
+//    to the Spec 45 §2.1.3 id-based disc layout — placement moved from
+//    class rules to #btn-touch-* rules, sizes explicit per disc).
 // ===========================================================================
 {
   const css = readFileSync(new URL('../src/ui/hunter-hud.css', import.meta.url), 'utf8');
@@ -323,12 +325,12 @@ function norm(p: number | number[]): string {
     ['#frontier-audio-unlock', 'D7 audio-unlock pill styles present'],
     ['.hunter-portrait-hint', 'D8 portrait hint styles present'],
     ['@media (max-height: 520px), (pointer: coarse)', 'D9 compact landscape @media present'],
-    ['.frontier-touch-fire-btn', 'D10 FIRE button placement present'],
-    ['.frontier-touch-birds-btn', 'D11 BIRDS button placement present'],
-    ['.frontier-touch-sprint-btn', 'D12 RUN button placement present'],
-    ['.frontier-touch-interact-btn', 'D13 USE button placement present'],
-    ['.frontier-touch-ui-btn', 'D14 UI button placement present'],
-    ['min-height: 52px', 'D15 >=52px touch targets enforced'],
+    ['#btn-touch-fire', 'D10 FIRE disc placement present (Spec 45 id layout)'],
+    ['#btn-touch-birds', 'D11 BIRDS disc placement present (Spec 45 id layout)'],
+    ['#btn-touch-sprint', 'D12 RUN disc placement present (Spec 45 id layout)'],
+    ['#btn-touch-interact', 'D13 USE disc placement present (Spec 45 id layout)'],
+    ['#btn-touch-ui', 'D14 UI disc placement present (Spec 45 id layout)'],
+    ['width: 72px', 'D15 primary FIRE disc sized 72px (Spec 45 §2.1.3)'],
     ['.hunter-portrait-hint.is-visible', 'D16 portrait hint is-visible state present'],
     ['#frontier-audio-unlock.is-hidden', 'D17 audio pill is-hidden state present'],
   ];

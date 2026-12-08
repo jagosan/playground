@@ -455,14 +455,19 @@
   -webkit-user-select: none;
 }
 
-/* Floating thumbstick base (appears at first left-half contact). */
+/* Floating thumbstick base (appears at first left-half contact).
+   Spec 45 §2.3: symmetrical glassmorphic ring matching the look stick —
+   108px disc, soft amber radial fill, crisp 2px rim, 44px glowing nub. */
 .frontier-touch-stick-base {
   position: absolute;
-  width: 128px;
-  height: 128px;
+  width: 108px;
+  height: 108px;
   border-radius: 50%;
-  border: 2px solid rgba(217, 164, 65, 0.45);
-  background: rgba(20, 22, 24, 0.35);
+  border: 2px solid rgba(217, 164, 65, 0.55);
+  background: radial-gradient(circle at 50% 50%, rgba(217, 164, 65, 0.14), rgba(20, 22, 24, 0.35) 78%);
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+  box-shadow: 0 0 12px rgba(217, 164, 65, 0.18);
   display: none;
   pointer-events: none;
   touch-action: none;
@@ -476,43 +481,59 @@
   position: absolute;
   left: 50%;
   top: 50%;
-  width: 52px;
-  height: 52px;
-  margin: -26px 0 0 -26px;
+  width: 44px;
+  height: 44px;
+  margin: -22px 0 0 -22px;
   border-radius: 50%;
-  background: rgba(192, 199, 200, 0.4);
+  background: radial-gradient(circle at 35% 30%, rgba(226, 232, 240, 0.55), rgba(192, 199, 200, 0.38) 72%);
   border: 2px solid rgba(217, 164, 65, 0.75);
+  box-shadow: 0 0 10px rgba(217, 164, 65, 0.25);
   will-change: transform;
 }
 
-/* Action buttons: JET hold + VIEW tap, bottom-right thumb reach. */
+/* Spec 45 §2.1.2: circular glassmorphic action discs. Each disc stacks an
+   icon span over a tiny uppercase label span (mounted by
+   HunterTouchControls.buildDom) — zero `[` `]` brackets anywhere. Layout per
+   disc lives in the id rules below (zero-collision thumb-arc layout). */
 .frontier-touch-action-btn {
   position: absolute;
   pointer-events: auto;
   touch-action: none;
-  padding: 14px 18px;
-  border-radius: 14px;
+  padding: 0;
+  border-radius: 50%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
   border: 2px solid rgba(217, 164, 65, 0.8);
-  background: rgba(20, 22, 24, 0.62);
+  background: radial-gradient(circle at 32% 28%, rgba(46, 54, 62, 0.68), rgba(20, 28, 40, 0.55) 70%);
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.45), 0 0 12px rgba(217, 164, 65, 0.18);
   color: #fde68a;
   font-family: inherit;
-  font-size: 15px;
-  font-weight: 700;
-  letter-spacing: 0.04em;
   cursor: pointer;
   -webkit-tap-highlight-color: transparent;
+  transition: transform 90ms ease, background 120ms ease, border-color 120ms ease;
 }
 
-.frontier-touch-jet-btn {
-  right: 22px;
-  bottom: 116px;
-  border-color: rgba(239, 68, 68, 0.85);
-  color: #fecaca;
+.frontier-touch-action-btn:active {
+  transform: scale(0.92);
 }
 
-.frontier-touch-view-btn {
-  right: 22px;
-  bottom: 48px;
+.frontier-touch-action-icon {
+  font-size: 20px;
+  line-height: 1;
+  pointer-events: none;
+}
+
+.frontier-touch-action-label {
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  line-height: 1;
+  pointer-events: none;
 }
 
 /* ==========================================================================
@@ -564,14 +585,18 @@
   right: max(16px, calc(env(safe-area-inset-right, 0px) + 8px));
 }
 
-/* --- floating right look stick (§2.1 nub visuals, k=260/c=20 spring) ------ */
+/* --- floating right look stick (§2.1 nub visuals, k=260/c=20 spring) ------
+   Spec 45 §2.3: matching glassmorphic cyan ring to the left move stick. */
 .frontier-touch-look-base {
   position: absolute;
   width: 108px;   /* 2 x LOOK_MAX_RADIUS_PX (54) */
   height: 108px;
   border-radius: 50%;
-  border: 2px dashed rgba(192, 199, 200, 0.35);
-  background: rgba(20, 22, 24, 0.25);
+  border: 2px solid rgba(86, 224, 255, 0.55);
+  background: radial-gradient(circle at 50% 50%, rgba(86, 224, 255, 0.14), rgba(20, 22, 24, 0.35) 78%);
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+  box-shadow: 0 0 12px rgba(86, 224, 255, 0.18);
   display: none;
   pointer-events: none;
   touch-action: none;
@@ -595,77 +620,86 @@
   will-change: transform; /* damped-spring return animates compositor-side */
 }
 
-/* --- §2.2 full action cluster: >=52px targets, 12px gaps ------------------- */
-/* Upgrade the shared pill to guarantee 52x52 minimum touch targets. */
-.frontier-touch-action-btn {
-  min-width: 52px;
-  min-height: 52px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
+/* --- Spec 45 §2.1.3 zero-collision thumb-arc + top-right utility layout ---
+   Disc sizes/anchors follow the spec contract exactly so every target keeps
+   >=48px touch area with zero overlap on 840x390 landscape phones. Safe-area
+   insets compose via max() so notches / gesture bars never swallow a tap. */
 .frontier-touch-action-btn.is-active {
-  background: rgba(245, 158, 11, 0.32);
+  background: radial-gradient(circle at 32% 28%, rgba(245, 158, 11, 0.42), rgba(245, 158, 11, 0.24) 70%);
   border-color: #f59e0b;
   color: #fff7dc;
 }
 
-/* Combat column (right thumb, bottom-up: FIRE → BIRDS → JET). Positions
-   compose safe-area insets so the gesture bar never swallows a tap. */
-.frontier-touch-fire-btn {
-  right: max(22px, calc(env(safe-area-inset-right, 0px) + 10px));
-  bottom: max(48px, calc(env(safe-area-inset-bottom, 0px) + 8px));
+/* Bottom-right primary combat arc: FIRE (72) with JET above and BIRDS /
+   INTERACT up-left, each clear of the neighbours' 6px claim slop. */
+#btn-touch-fire {
+  width: 72px;
+  height: 72px;
+  right: max(20px, calc(env(safe-area-inset-right, 0px) + 12px));
+  bottom: max(20px, calc(env(safe-area-inset-bottom, 0px) + 12px));
+  border-color: rgba(239, 68, 68, 0.85);
+  color: #fecaca;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.45), 0 0 14px rgba(239, 68, 68, 0.25);
+}
+
+#btn-touch-jet {
+  width: 60px;
+  height: 60px;
+  right: max(20px, calc(env(safe-area-inset-right, 0px) + 12px));
+  bottom: max(104px, calc(env(safe-area-inset-bottom, 0px) + 96px));
   border-color: rgba(239, 68, 68, 0.85);
   color: #fecaca;
 }
 
-.frontier-touch-birds-btn {
-  right: max(22px, calc(env(safe-area-inset-right, 0px) + 10px));
-  bottom: max(112px, calc(env(safe-area-inset-bottom, 0px) + 72px));
+#btn-touch-birds {
+  width: 58px;
+  height: 58px;
+  right: max(104px, calc(env(safe-area-inset-right, 0px) + 96px));
+  bottom: max(20px, calc(env(safe-area-inset-bottom, 0px) + 12px));
   border-color: rgba(245, 158, 11, 0.85);
   color: #fde68a;
 }
 
-.frontier-touch-jet-btn {
-  right: max(22px, calc(env(safe-area-inset-right, 0px) + 10px));
-  bottom: max(176px, calc(env(safe-area-inset-bottom, 0px) + 136px));
-  border-color: rgba(239, 68, 68, 0.85);
-  color: #fecaca;
-}
-
-/* Utility row (bottom edge, left of FIRE): VIEW then UI. */
-.frontier-touch-view-btn {
-  right: max(116px, calc(env(safe-area-inset-right, 0px) + 104px));
-  bottom: max(48px, calc(env(safe-area-inset-bottom, 0px) + 8px));
-}
-
-.frontier-touch-ui-btn {
-  right: max(196px, calc(env(safe-area-inset-right, 0px) + 184px));
-  bottom: max(48px, calc(env(safe-area-inset-bottom, 0px) + 8px));
-}
-
-/* Sprint latch rides the left thumb quadrant (opposite the move stick's
-   dynamic origin, clear of the combat panel above). */
-.frontier-touch-sprint-btn {
-  left: max(22px, calc(env(safe-area-inset-left, 0px) + 10px));
-  bottom: max(48px, calc(env(safe-area-inset-bottom, 0px) + 8px));
+#btn-touch-interact {
+  width: 54px;
+  height: 54px;
+  right: max(96px, calc(env(safe-area-inset-right, 0px) + 88px));
+  bottom: max(96px, calc(env(safe-area-inset-bottom, 0px) + 88px));
   border-color: rgba(34, 197, 94, 0.8);
   color: #bbf7d0;
 }
 
-.frontier-touch-sprint-btn.is-active {
-  background: rgba(34, 197, 94, 0.34);
+/* Top-right utility row (VIEW then UI left-to-right), deliberately above the
+   compact bounty header's bottom edge and clear of the bottom-center
+   jetpack bar. */
+#btn-touch-ui {
+  width: 48px;
+  height: 48px;
+  top: max(78px, calc(env(safe-area-inset-top, 0px) + 70px));
+  right: max(16px, calc(env(safe-area-inset-right, 0px) + 8px));
+}
+
+#btn-touch-view {
+  width: 48px;
+  height: 48px;
+  top: max(78px, calc(env(safe-area-inset-top, 0px) + 70px));
+  right: max(74px, calc(env(safe-area-inset-right, 0px) + 66px));
+}
+
+/* Bottom-left sprint disc (opposite the move stick's dynamic origin). */
+#btn-touch-sprint {
+  width: 52px;
+  height: 52px;
+  left: max(20px, calc(env(safe-area-inset-left, 0px) + 12px));
+  bottom: max(20px, calc(env(safe-area-inset-bottom, 0px) + 12px));
+  border-color: rgba(34, 197, 94, 0.8);
+  color: #bbf7d0;
+}
+
+#btn-touch-sprint.is-active {
+  background: radial-gradient(circle at 32% 28%, rgba(34, 197, 94, 0.44), rgba(34, 197, 94, 0.26) 70%);
   border-color: #22c55e;
   color: #ecfdf5;
-}
-
-/* USE (interact) sits beside BIRDS so quest prompts stay thumb-reachable. */
-.frontier-touch-interact-btn {
-  right: max(116px, calc(env(safe-area-inset-right, 0px) + 104px));
-  bottom: max(112px, calc(env(safe-area-inset-bottom, 0px) + 72px));
-  border-color: rgba(34, 197, 94, 0.8);
-  color: #bbf7d0;
 }
 
 /* --- §2.3.2 portrait orientation hint (touch devices, JS-gated) ----------- */
@@ -691,22 +725,24 @@
   display: flex;
 }
 
-/* --- §2.3.3 first-tap audio + fullscreen unlock pill ---------------------- */
+/* --- §2.3.3 first-tap audio + fullscreen unlock pill ----------------------
+   Spec 45 §2.2.6: top-center anchor so the pill never sits over the center
+   crosshair / reticle. */
 #frontier-audio-unlock.hunter-audio-unlock-pill {
   position: fixed;
   left: 50%;
-  top: 18%;
+  top: max(10px, calc(env(safe-area-inset-top, 0px) + 6px));
   transform: translateX(-50%);
   z-index: 70;
   pointer-events: auto;
   touch-action: manipulation;
-  padding: 14px 22px;
+  padding: 8px 16px;
   border-radius: 999px;
   border: 2px solid rgba(217, 164, 65, 0.9);
   background: rgba(20, 22, 24, 0.85);
   color: #fde68a;
   font-family: inherit;
-  font-size: 15px;
+  font-size: 12px;
   font-weight: 700;
   letter-spacing: 0.04em;
   cursor: pointer;
@@ -719,9 +755,17 @@
   animation: none;
 }
 
-/* --- §2.3.2 compact landscape / coarse-pointer rules ---------------------- */
-/* On ≤520px-tall phones (and any coarse-pointer device) trim panel padding,
-   fonts, and widths so the central 3D viewport stays clear for gameplay. */
+/* --- Spec 45 §2.2.5: legacy touch-cluster suppression ----------------------
+   When the Spec 44/45 overlay is mounted (body.has-touch-controls, set
+   alongside HunterApp.enableTouchControls) or on any coarse-pointer device,
+   the old HunterHUD .hunter-touch-cluster pills are duplicate clutter. */
+body.has-touch-controls .hunter-touch-cluster {
+  display: none;
+}
+
+/* --- §2.3.2 compact landscape / coarse-pointer rules ----------------------
+   On ≤520px-tall phones (and any coarse-pointer device) trim panels so the
+   central 3D viewport and both thumbstick zones stay clear (Spec 45 §2.2). */
 @media (max-height: 520px), (pointer: coarse) {
   .hunter-panel {
     padding: 8px;
@@ -735,7 +779,12 @@
 
   .hunter-landmarks h3 {
     font-size: 11px;
-    margin-bottom: 4px;
+    margin-bottom: 0;
+  }
+
+  /* Spec 45 §2.2.1: collapse the 5-item bullet list to a 1-line header. */
+  .hunter-landmarks ul {
+    display: none;
   }
 
   .hunter-landmarks li {
@@ -743,8 +792,23 @@
     margin-bottom: 2px;
   }
 
+  /* Spec 45 §2.2.2: combat bars ride a compact top-left strip, leaving the
+     entire lower-left quadrant open for the left thumbstick. */
+  .hunter-combat-panel {
+    top: max(46px, calc(env(safe-area-inset-top, 0px) + 38px));
+    bottom: auto;
+    left: max(12px, calc(env(safe-area-inset-left, 0px) + 8px));
+    width: 155px;
+    padding: 5px 8px;
+    gap: 4px;
+  }
+
+  /* Spec 45 §2.2.3: slim jetpack pill hugging the bottom edge. */
   .hunter-jetpack-panel {
-    min-width: 200px;
+    min-width: 150px;
+    bottom: max(12px, calc(env(safe-area-inset-bottom, 0px) + 6px));
+    padding: 5px 10px;
+    font-size: 11px;
   }
 
   .hunter-fuel-bar-container {
@@ -756,10 +820,13 @@
     font-size: 13px;
   }
 
+  /* Spec 45 §2.2.4: compact bounty header so the top-right utility discs
+     (VIEW / UI at top: 78px) sit cleanly underneath with zero overlap. */
   .hunter-bounty-panel {
-    width: 220px;
-    padding: 6px 8px;
+    width: 190px;
+    padding: 5px 8px;
     gap: 4px;
+    top: max(10px, calc(env(safe-area-inset-top, 0px) + 4px));
   }
 
   .hunter-objective-title {
@@ -775,12 +842,6 @@
     gap: 10px;
   }
 
-  .hunter-combat-panel {
-    width: 220px;
-    padding: 6px 8px;
-    gap: 4px;
-  }
-
   .hunter-bar-label {
     width: 44px;
     font-size: 9px;
@@ -794,6 +855,11 @@
   .hunter-discovery-banner {
     font-size: 13px;
     padding: 8px 16px;
+  }
+
+  /* Spec 45 §2.2.5: duplicate legacy cluster is noise on touch devices. */
+  .hunter-touch-cluster {
+    display: none;
   }
 
   /* Keyboard-only hints are noise on touch devices. */
