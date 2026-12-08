@@ -26,10 +26,10 @@
  *   2.4 / 1.8 rad/s. Rates zero INSTANTLY on release (no coast); the nub
  *   visual springs back to center via a damped spring (k=260, c=20) that is
  *   pure afterglow — it never re-claims the `'touch'` input source.
- * - Action buttons ([🔥 FIRE], [✨ BIRDS], [⚡ RUN] sprint toggle,
- *   [🤝 USE] interact, [🚀 JET] hold, [🎥 VIEW], [👁️ UI]) claim pointer
- *   contact BEFORE look-stick routing (with `buttonClaimSlopPx` slop), so a
- *   thumb landing on any button never also orbits the camera.
+ * - Action discs (🔥 FIRE, ✨ BIRDS, ⚡ RUN, 🤝 USE, 🚀 JET, 🎥 VIEW, 👁️ UI —
+ *   Spec 45 §2.1: stacked icon + label spans, no `[` `]` brackets) claim
+ *   pointer contact BEFORE look-stick routing (with `buttonClaimSlopPx`
+ *   slop), so a thumb landing on any button never also orbits the camera.
  * - Active-contact semantics: `onContactChange(true)` fires only while a
  *   finger is down — stick return animations are passive afterglow and must
  *   not keep claiming the `'touch'` input source.
@@ -248,6 +248,37 @@ export const TOUCH_ACTION_NAMES = [
 ] as const;
 
 export type TouchActionName = (typeof TOUCH_ACTION_NAMES)[number];
+
+/**
+ * Spec 45 §2.1 DOM content contract for one circular glassmorphic action
+ * disc: a stacked icon span + short UPPERCASE label span (no `[` `]` square
+ * brackets in any visible text). Pure data — safe under NullEngine.
+ */
+export interface TouchActionButtonSpec {
+  name: TouchActionName;
+  /** Button element id inside `#frontier-touch-controls`. */
+  id: string;
+  /** Emoji glyph rendered in `.frontier-touch-action-icon`. */
+  icon: string;
+  /** UPPERCASE text rendered in `.frontier-touch-action-label`. */
+  label: string;
+  /** Accessibility label for the whole disc. */
+  ariaLabel: string;
+}
+
+/**
+ * Spec 45 §2.1 action-disc table (drives `buildDom`, hit-test rects and the
+ * smoke suites from one single source of truth).
+ */
+export const TOUCH_ACTION_BUTTON_SPECS: ReadonlyArray<TouchActionButtonSpec> = [
+  { name: 'fire', id: 'btn-touch-fire', icon: '\u{1F525}', label: 'FIRE', ariaLabel: 'Fire blaster' },
+  { name: 'birds', id: 'btn-touch-birds', icon: '\u2728', label: 'BIRDS', ariaLabel: 'Launch micro-missile salvo' },
+  { name: 'sprint', id: 'btn-touch-sprint', icon: '\u26A1', label: 'RUN', ariaLabel: 'Toggle sprint' },
+  { name: 'interact', id: 'btn-touch-interact', icon: '\u{1F91D}', label: 'USE', ariaLabel: 'Interact / quest' },
+  { name: 'jet', id: 'btn-touch-jet', icon: '\u{1F680}', label: 'JET', ariaLabel: 'Hold to ignite jetpack' },
+  { name: 'view', id: 'btn-touch-view', icon: '\u{1F3A5}', label: 'VIEW', ariaLabel: 'Cycle camera view preset' },
+  { name: 'ui', id: 'btn-touch-ui', icon: '\u{1F440}', label: 'UI', ariaLabel: 'Toggle HUD visibility' },
+];
 
 export interface HunterTouchControlsCallbacks {
   /** Left thumbstick state changed (camera-relative axes, deadzoned). */
@@ -716,27 +747,25 @@ export class HunterTouchControls {
     lookNub.className = 'frontier-touch-look-nub';
     lookBase.appendChild(lookNub);
 
-    // Spec 44 §2.2 action cluster: id / label / aria-label per button.
-    const buttonSpecs: Array<[TouchActionName, string, string, string]> = [
-      ['fire', 'btn-touch-fire', '[\u{1F525} FIRE]', 'Fire blaster'],
-      ['birds', 'btn-touch-birds', '[\u2728 BIRDS]', 'Launch micro-missile salvo'],
-      ['sprint', 'btn-touch-sprint', '[\u26A1 RUN]', 'Toggle sprint'],
-      ['interact', 'btn-touch-interact', '[\u{1F91D} USE]', 'Interact / quest'],
-      ['jet', 'btn-touch-jet', '[\u{1F680} JET]', 'Hold to ignite jetpack'],
-      ['view', 'btn-touch-view', '[\u{1F3A5} VIEW]', 'Cycle camera view preset'],
-      ['ui', 'btn-touch-ui', '[\u{1F440} UI]', 'Toggle HUD visibility'],
-    ];
-
+    // Spec 45 §2.1: each disc mounts stacked <span class="frontier-touch-action-icon">
+    // + <span class="frontier-touch-action-label"> children — no `[` `]` brackets.
     overlay.appendChild(stickBase);
     overlay.appendChild(lookBase);
-    for (const [name, id, label, aria] of buttonSpecs) {
+    for (const spec of TOUCH_ACTION_BUTTON_SPECS) {
       const btn = document.createElement('button');
-      btn.id = id;
-      btn.className = `frontier-touch-action-btn frontier-touch-${name}-btn`;
-      btn.textContent = label;
-      btn.setAttribute('aria-label', aria);
+      btn.id = spec.id;
+      btn.className = `frontier-touch-action-btn frontier-touch-${spec.name}-btn`;
+      const icon = document.createElement('span');
+      icon.className = 'frontier-touch-action-icon';
+      icon.textContent = spec.icon;
+      const label = document.createElement('span');
+      label.className = 'frontier-touch-action-label';
+      label.textContent = spec.label;
+      btn.appendChild(icon);
+      btn.appendChild(label);
+      btn.setAttribute('aria-label', spec.ariaLabel);
       overlay.appendChild(btn);
-      this.actionBtns.set(name, btn);
+      this.actionBtns.set(spec.name, btn);
     }
     this.container.appendChild(overlay);
 
@@ -750,7 +779,8 @@ export class HunterTouchControls {
     // Pointerdown dispatches the press immediately (no click latency); hold
     // buttons (fire/jet) also listen for pointerup/cancel to release.
     const cleanups: Array<() => void> = [];
-    for (const [name] of buttonSpecs) {
+    for (const spec of TOUCH_ACTION_BUTTON_SPECS) {
+      const name = spec.name;
       const btn = this.actionBtns.get(name);
       if (!btn) continue;
       const down = (e: Event): void => {
@@ -777,9 +807,9 @@ export class HunterTouchControls {
     // --- re-checks every action button with slop before stick routing) -----
     const rects = (): Array<[string, TouchButtonRect]> => {
       const out: Array<[string, TouchButtonRect]> = [];
-      for (const [name] of buttonSpecs) {
-        const r = rectOf(this.actionBtns.get(name) ?? null);
-        if (r) out.push([name, r]);
+      for (const spec of TOUCH_ACTION_BUTTON_SPECS) {
+        const r = rectOf(this.actionBtns.get(spec.name) ?? null);
+        if (r) out.push([spec.name, r]);
       }
       return out;
     };

@@ -779,6 +779,13 @@ export class HunterApp {
       },
     );
     this.touchControls = controls;
+    // Spec 45 §2.2.5: the overlay supersedes the legacy HUD touch clusters —
+    // suppress duplicates and tag the body for Phase 2 CSS rules
+    // (`body.has-touch-controls .hunter-touch-cluster { display: none; }`).
+    this.hud.setTouchClusterHidden(true);
+    if (typeof document !== 'undefined' && document.body && document.body.classList) {
+      document.body.classList.add('has-touch-controls');
+    }
     return controls;
   }
 
@@ -1434,6 +1441,11 @@ export class HunterApp {
     if (this.touchControls) {
       this.touchControls.dispose();
       this.touchControls = null;
+      // Spec 45 §2.2.5: undo the overlay's legacy-cluster suppression tag.
+      if (typeof document !== 'undefined' && document.body && document.body.classList) {
+        document.body.classList.remove('has-touch-controls');
+      }
+      this.hud.setTouchClusterHidden(false);
     }
     this.quest.dispose();
     this.enemyManager.clear();

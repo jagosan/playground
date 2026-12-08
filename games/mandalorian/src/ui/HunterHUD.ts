@@ -119,6 +119,9 @@ export class HunterHUD {
   private discoveryBannerEl: HTMLElement | null = null;
   private jetpackBtn: HTMLElement | null = null;
   private viewBtn: HTMLElement | null = null;
+  /** Spec 45 §2.2.5: legacy touch clusters (suppressed when overlay active). */
+  private touchCluster: HTMLElement | null = null;
+  private combatTouchCluster: HTMLElement | null = null;
   private callbacks?: HunterHUDCallbacks;
 
   // --- Spec 42 Phase 4 combat elements -------------------------------------
@@ -364,6 +367,7 @@ export class HunterHUD {
     cluster.appendChild(this.jetpackBtn);
     cluster.appendChild(this.viewBtn);
     this.root.appendChild(cluster);
+    this.touchCluster = cluster;
 
     // Spec 42 Phase 4 combat touch cluster: FIRE / BIRDS / INTERACT.
     const combatCluster = document.createElement('div');
@@ -388,6 +392,22 @@ export class HunterHUD {
     combatCluster.appendChild(birdsBtn);
     combatCluster.appendChild(interactBtn);
     this.root.appendChild(combatCluster);
+    this.combatTouchCluster = combatCluster;
+  }
+
+  /**
+   * Spec 45 §2.2.5: hide (or restore) the legacy `.hunter-touch-cluster`
+   * panels when the modern `#frontier-touch-controls` overlay is active, so
+   * duplicate touch buttons never overlap the glassmorphic action discs.
+   * Headless-safe: no-op when no DOM clusters were mounted.
+   */
+  public setTouchClusterHidden(hidden: boolean): void {
+    for (const cluster of [this.touchCluster, this.combatTouchCluster]) {
+      if (!cluster) continue;
+      cluster.style.display = hidden ? 'none' : '';
+      if (hidden) cluster.classList.add('is-hidden');
+      else cluster.classList.remove('is-hidden');
+    }
   }
 
   private createTouchButton(label: string, onClick: () => void): HTMLElement {
@@ -554,6 +574,8 @@ export class HunterHUD {
       this.root.parentNode.removeChild(this.root);
     }
     this.root = null;
+    this.touchCluster = null;
+    this.combatTouchCluster = null;
     this.fuelBar = null;
     this.altitudeReadout = null;
     this.landmarkList = null;
