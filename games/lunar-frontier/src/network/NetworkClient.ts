@@ -15,13 +15,20 @@
  *     `rail_placed` and `error`, plus supporting `hello`, `pong`,
  *     `player_joined`, `player_left`, `mine_result`, `claim_result`,
  *     `rail_laid`, `connected`, `reconnecting`, `disconnected` and a raw
- *     `message` passthrough.
+ *     `message` passthrough. Spec 47 Phase 2 adds `vein_updated`,
+ *     `waypoint_pinged`, `waypoint_expired`, `chat_message` and `resumed`.
  *  4. Remote entity tracking (ADR-013-2) — every peer lives in
  *     `remotePlayers`. The server's 20 Hz delta frames set interpolation
  *     targets; `update()` (call once per 60 fps render frame) lerps toward
  *     them over one tick window and, when frames fall silent, dead-reckons
  *     forward along the last velocity vector.
- *  5. Isomorphism — browsers use the global `WebSocket`; Node ≥22 also has
+ *  5. Spec 47 Phase 2 shared world & session resilience —
+ *     `pingWaypoint()` / `chat()` emit the squad `PING_WAYPOINT` / `CHAT`
+ *     frames; the HMAC `session_token` from `welcome` is retained and, on an
+ *     auto-reconnect, `RESUME { token, last_seq }` re-attaches the session
+ *     (position preserved) and replays the durable events missed while the
+ *     socket was down; `resume_denied` transparently falls back to `JOIN`.
+ *  6. Isomorphism — browsers use the global `WebSocket`; Node ≥22 also has
  *     one, and the `ws` package is supported via dynamic import or an
  *     injected `socketFactory` (used by the test harness). No `node:*`
  *     imports anywhere, so Vite can bundle this file for static hosting.
@@ -150,6 +157,16 @@ export interface WelcomeEvent {
   ownClaims: unknown[];
   market: Record<string, unknown> | null;
   uptime: number;
+  /**
+   * Spec 47 Phase 2: HMAC session resume credential. Persist it (memory or
+   * localStorage) and an auto-reconnect will present it via RESUME to keep
+   * the session — including position — alive across socket drops.
+   */
+  sessionToken: string | null;
+  /** Spec 47 Phase 2: the authoritative vein registry at join time. */
+  veins: VeinStateWire[];
+  /** Spec 47 Phase 2: squad waypoints currently alive on the shard. */
+  waypoints: WaypointWire[];
 }
 
 /** Spec 46 Phase 3: a player's heraldry changed on the server (live re-skin). */
@@ -207,6 +224,75 @@ export interface RailPlacedEvent {
   builtBy: string | null;
 }
 
+/**
+ * Spec 47 Phase 2: one authoritative resource vein as it appears on the
+ * wire (`welcome.veins`, `vein_updated`). `remaining` is server truth — the
+ * client renders depletion from it and never decrements locally.
+ */
+export interface VeinStateWire {
+  id: string;
+  resource: MiningResource;
+  x: number;
+  y: number;
+  z: number;
+  capacity: number;
+  remaining: number;
+  regenPerSecond: number;
+}
+
+export interface VeinUpdatedEvent {
+  vein: VeinStateWire;
+  /** Monotonic durable-event seq (0 for unsynced legacy frames). */
+  seq: number;
+  raw: Record<string, unknown>;
+}
+
+/** Spec 47 Phase 2: a squad waypoint (server-minted id + expiry). */
+export interface WaypointWire {
+  id: string;
+  playerId: string;
+  x: number;
+  y: number;
+  z: number;
+  label: string;
+  /** Server wall-clock ms. */
+  createdAt: number;
+  /** Server wall-clock ms after which the waypoint is expired. */
+  expiresAt: number;
+}
+
+export interface WaypointPingedEvent {
+  waypoint: WaypointWire;
+  seq: number;
+  raw: Record<string, unknown>;
+}
+
+export interface WaypointExpiredEvent {
+  waypointId: string;
+  seq: number;
+  raw: Record<string, unknown>;
+}
+
+export interface ChatMessageEvent {
+  playerId: string;
+  username: string;
+  text: string;
+  /** Server wall-clock ms. */
+  t: number;
+  seq: number;
+  raw: Record<string, unknown>;
+}
+
+/** Spec 47 Phase 2: a session RESUME succeeded (position preserved). */
+export interface ResumedEvent {
+  playerId: string;
+  /** Frozen authoritative sim state restored by the server. */
+  state: Record<string, unknown>;
+  /** Number of durable frames replayed after this event. */
+  replayed: number;
+  raw: Record<string, unknown>;
+}
+
 export interface ClientErrorEvent {
   code: string;
   message: string;
@@ -235,6 +321,12 @@ export interface ClientEventMap {
   trade_confirmed: TradeConfirmedEvent;
   claim_staked: ClaimStakedEvent;
   rail_placed: RailPlacedEvent;
+  /** Spec 47 Phase 2 frames: */
+  vein_updated: VeinUpdatedEvent;
+  waypoint_pinged: WaypointPingedEvent;
+  waypoint_expired: WaypointExpiredEvent;
+  chat_message: ChatMessageEvent;
+  resumed: ResumedEvent;
   error: ClientErrorEvent;
   pong: Record<string, unknown>;
   player_joined: Record<string, unknown>;
@@ -381,6 +473,72 @@ function parseHeraldryFrame(value: unknown): PlayerHeraldry | null {
   return sanitizePlayerHeraldry(value);
 }
 
+/**
+ * Spec 47 Phase 2: sanitises a wire-space vein object. A vein without an id
+ * is meaningless, so `null` on a missing/blank id; every numeric field
+ * degrades to 0 rather than throwing.
+ */
+function parseVeinFrame(value: unknown): VeinStateWire | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
+  const rec = value as Record<string, unknown>;
+  const id = typeof rec['id'] === 'string' ? rec['id'] : '';
+  if (id.length === 0) return null;
+  const rawResource = rec['resource'];
+  const resource =
+    MINING_RESOURCES.find((r) => rawResource === r) ?? 'regolith';
+  return {
+    id,
+    resource,
+    x: finiteOrNull(rec['x']) ?? 0,
+    y: finiteOrNull(rec['y']) ?? 0,
+    z: finiteOrNull(rec['z']) ?? 0,
+    capacity: finiteOrNull(rec['capacity']) ?? 0,
+    remaining: finiteOrNull(rec['remaining']) ?? 0,
+    regenPerSecond: finiteOrNull(rec['regenPerSecond'] ?? rec['regen_per_second']) ?? 0,
+  };
+}
+
+/** Spec 47 Phase 2: sanitises a wire-space waypoint (`waypoint_pinged`). */
+function parseWaypointFrame(value: unknown): WaypointWire | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
+  const rec = value as Record<string, unknown>;
+  const id = typeof rec['id'] === 'string' ? rec['id'] : '';
+  if (id.length === 0) return null;
+  const playerId = typeof rec['player_id'] === 'string' ? rec['player_id'] : '';
+  return {
+    id,
+    playerId,
+    x: finiteOrNull(rec['x']) ?? 0,
+    y: finiteOrNull(rec['y']) ?? 0,
+    z: finiteOrNull(rec['z']) ?? 0,
+    label: typeof rec['label'] === 'string' ? rec['label'] : 'Waypoint',
+    createdAt: finiteOrNull(rec['created_at'] ?? rec['createdAt']) ?? 0,
+    expiresAt: finiteOrNull(rec['expires_at'] ?? rec['expiresAt']) ?? 0,
+  };
+}
+
+/** Parses a `VeinStateWire[]` wire array, dropping malformed entries. */
+function parseVeinArray(value: unknown): VeinStateWire[] {
+  if (!Array.isArray(value)) return [];
+  const out: VeinStateWire[] = [];
+  for (const entry of value) {
+    const vein = parseVeinFrame(entry);
+    if (vein !== null) out.push(vein);
+  }
+  return out;
+}
+
+/** Parses a `WaypointWire[]` wire array, dropping malformed entries. */
+function parseWaypointArray(value: unknown): WaypointWire[] {
+  if (!Array.isArray(value)) return [];
+  const out: WaypointWire[] = [];
+  for (const entry of value) {
+    const wp = parseWaypointFrame(entry);
+    if (wp !== null) out.push(wp);
+  }
+  return out;
+}
+
 // ---------------------------------------------------------------------------
 // Options
 // ---------------------------------------------------------------------------
@@ -409,6 +567,15 @@ export const MAX_EXTRAPOLATION_MS = 1_000;
 export const MAX_INFERRED_SPEED_M = 30;
 
 export const DEFAULT_CLAIM_RADIUS = 20;
+
+// -- Spec 47 Phase 2 tunables -----------------------------------------------------
+
+/** Keep in sync with `LunarServer.MAX_CHAT_LENGTH`. */
+export const MAX_CHAT_LENGTH = 240;
+/** Keep in sync with `LunarServer.MAX_WAYPOINT_LABEL`. */
+export const MAX_WAYPOINT_LABEL_LENGTH = 64;
+/** Default waypoint lifetime requested when the caller does not pick one (s). */
+export const DEFAULT_WAYPOINT_TTL_S = 120;
 
 export interface NetworkClientOptions {
   /** ws(s):// endpoint. Defaults to WS_URL env, then `location.host`, then ws://127.0.0.1:3000/ws. */
@@ -488,6 +655,19 @@ export class NetworkClient {
   private worldTick = 0;
   /** Spec 46 Phase 3: local player's current heraldry (null before welcome). */
   private localHeraldryState: PlayerHeraldry | null = null;
+
+  // -- Spec 47 Phase 2 state -------------------------------------------------------
+
+  /** HMAC session resume credential from the last `welcome`. */
+  private sessionTokenValue: string | null = null;
+  /** Highest durable-event `seq` applied so far (RESUME replay floor). */
+  private lastSeq = 0;
+  /** True between sending RESUME and its `resumed`/`resume_denied` outcome. */
+  private resumePending = false;
+  /** Authoritative vein registry, kept current by `vein_updated`. */
+  private readonly veinsState = new Map<string, VeinStateWire>();
+  /** Live squad waypoints, kept current by ping/expiry frames. */
+  private readonly waypointsState = new Map<string, WaypointWire>();
 
   private readonly handlers = new Map<string, Set<(payload: never) => void>>();
   private readonly history: HistoryEntry[] = [];
@@ -598,10 +778,17 @@ export class NetworkClient {
     this.startHeartbeat();
     this.dispatchLocal('connected', { url: this.url });
     this.flushPending();
-    // Session continuity: an auto-reconnect re-presents the last JOIN.
+    // Session continuity: after a drop, prefer presenting the stored session
+    // token (RESUME — position preserved, missed durable frames replayed);
+    // a first connect, or a shard that refused the resume, re-sends the JOIN.
     if (this.joined !== null) {
-      const { username, faction, role } = this.joined;
-      this.join(username, faction, role);
+      if (this.sessionTokenValue !== null) {
+        this.resumePending = true;
+        this.resume();
+      } else {
+        const { username, faction, role } = this.joined;
+        this.join(username, faction, role);
+      }
     }
   }
 
@@ -899,6 +1086,72 @@ export class NetworkClient {
     this.sendFrame({ type: 'MARKET_QUERY', payload: {} });
   }
 
+  /**
+   * Spec 47 Phase 2: drop a squad 3D waypoint. The server mints the
+   * authoritative id/expiry and fans `waypoint_pinged` out to every client
+   * (including this one); the local `waypointsView` fills in on that echo.
+   */
+  pingWaypoint(
+    x: number,
+    y: number,
+    z: number,
+    options: { label?: string; ttlSeconds?: number } = {},
+  ): boolean {
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
+      throw new TypeError('NetworkClient.pingWaypoint: x, y and z must be finite numbers');
+    }
+    const payload: Record<string, unknown> = { x, y, z };
+    if (options.label !== undefined) {
+      if (typeof options.label !== 'string') {
+        throw new TypeError('NetworkClient.pingWaypoint: label must be a string');
+      }
+      payload.label = options.label.slice(0, MAX_WAYPOINT_LABEL_LENGTH);
+    }
+    if (options.ttlSeconds !== undefined) {
+      if (!Number.isFinite(options.ttlSeconds)) {
+        throw new TypeError('NetworkClient.pingWaypoint: ttlSeconds must be finite');
+      }
+      payload.ttl_seconds = options.ttlSeconds;
+    }
+    return this.sendFrame({ type: 'PING_WAYPOINT', payload });
+  }
+
+  /**
+   * Spec 47 Phase 2: send a squad chat message. The server trims, caps at
+   * `MAX_CHAT_LENGTH`, rate-limits per player, and fans out `chat_message`.
+   */
+  chat(text: string): boolean {
+    if (typeof text !== 'string') {
+      throw new TypeError('NetworkClient.chat: text must be a string');
+    }
+    const trimmed = text.trim();
+    if (trimmed.length === 0) {
+      throw new TypeError('NetworkClient.chat: text must not be empty');
+    }
+    if (trimmed.length > MAX_CHAT_LENGTH) {
+      throw new TypeError(`NetworkClient.chat: text must be at most ${MAX_CHAT_LENGTH} characters`);
+    }
+    return this.sendFrame({ type: 'CHAT', payload: { text: trimmed } });
+  }
+
+  /**
+   * Spec 47 Phase 2: re-attach this session on the server with the HMAC
+   * resume token (defaults to the one from the last `welcome`), asking for
+   * every durable world event newer than `lastSeq` (defaults to the highest
+   * seq already applied). Resends are legal — the ticket is single-use
+   * server-side, and a refusal arrives as `error` code `resume_denied`,
+   * which transparently falls back to a fresh `join()`.
+   */
+  resume(options: { token?: string; lastSeq?: number } = {}): boolean {
+    const token = options.token ?? this.sessionTokenValue;
+    if (typeof token !== 'string' || token.length === 0) return false;
+    const payload: Record<string, unknown> = { token };
+    const floor = options.lastSeq ?? this.lastSeq;
+    if (Number.isFinite(floor) && floor >= 0) payload.last_seq = floor;
+    this.resumePending = true;
+    return this.sendFrame({ type: 'RESUME', payload });
+  }
+
   /** Escape hatch for protocol extensions / tests: send a raw JSON-serialisable frame. */
   sendRaw(frame: Record<string, unknown>): void {
     this.sendFrame(frame);
@@ -967,6 +1220,10 @@ export class NetworkClient {
     }
     const frame = msg as Record<string, unknown>;
     const type = typeof frame['type'] === 'string' ? (frame['type'] as string) : '';
+    // Spec 47 Phase 2: durable world frames carry a monotonic `seq`; track
+    // the highest seen so a future RESUME can ask for exactly what we missed.
+    const durableSeq = finiteOrNull(frame['seq']);
+    if (durableSeq !== null && durableSeq > this.lastSeq) this.lastSeq = durableSeq;
     this.dispatchLocal('message', frame);
 
     switch (type) {
@@ -993,6 +1250,81 @@ export class NetworkClient {
       case 'rail_placed':
         this.dispatchLocal('rail_placed', this.applyRailPlaced(frame));
         break;
+      case 'vein_updated': {
+        // Spec 47 Phase 2: authoritative vein pool update (depletion/regen).
+        const rec = asRecord(frame);
+        const vein = parseVeinFrame(rec['vein']);
+        if (vein !== null) {
+          this.veinsState.set(vein.id, vein);
+          this.dispatchLocal('vein_updated', {
+            vein,
+            seq: finiteOrNull(rec['seq']) ?? 0,
+            raw: rec,
+          });
+        } else {
+          this.dispatchLocal('error', {
+            code: 'bad_vein_frame',
+            message: 'vein_updated frame carried no valid vein object',
+            raw: rec,
+          });
+        }
+        break;
+      }
+      case 'waypoint_pinged': {
+        // Spec 47 Phase 2: squad waypoint (server-minted id + expiry).
+        const rec = asRecord(frame);
+        const waypoint = parseWaypointFrame(rec['waypoint']);
+        if (waypoint !== null) {
+          this.waypointsState.set(waypoint.id, waypoint);
+          this.dispatchLocal('waypoint_pinged', {
+            waypoint,
+            seq: finiteOrNull(rec['seq']) ?? 0,
+            raw: rec,
+          });
+        }
+        break;
+      }
+      case 'waypoint_expired': {
+        // Spec 47 Phase 2: the shard pruned a waypoint past its expiry.
+        const rec = asRecord(frame);
+        const waypointId =
+          typeof rec['waypoint_id'] === 'string' ? (rec['waypoint_id'] as string) : '';
+        this.waypointsState.delete(waypointId);
+        this.dispatchLocal('waypoint_expired', {
+          waypointId,
+          seq: finiteOrNull(rec['seq']) ?? 0,
+          raw: rec,
+        });
+        break;
+      }
+      case 'chat_message': {
+        // Spec 47 Phase 2: squad chat relay.
+        const rec = asRecord(frame);
+        this.dispatchLocal('chat_message', {
+          playerId: typeof rec['player_id'] === 'string' ? (rec['player_id'] as string) : '',
+          username: typeof rec['username'] === 'string' ? (rec['username'] as string) : '',
+          text: typeof rec['text'] === 'string' ? (rec['text'] as string) : '',
+          t: finiteOrNull(rec['t']) ?? 0,
+          seq: finiteOrNull(rec['seq']) ?? 0,
+          raw: rec,
+        });
+        break;
+      }
+      case 'resumed': {
+        // Spec 47 Phase 2: the server re-attached our session; the frozen
+        // authoritative state follows in this frame and any durable frames
+        // we missed arrive immediately after it.
+        this.resumePending = false;
+        const rec = asRecord(frame);
+        this.dispatchLocal('resumed', {
+          playerId:
+            typeof rec['player_id'] === 'string' ? (rec['player_id'] as string) : (this.playerId ?? ''),
+          state: asRecord(rec['state']),
+          replayed: finiteOrNull(rec['replayed']) ?? 0,
+          raw: rec,
+        });
+        break;
+      }
       case 'claim_result': {
         const rec = asRecord(frame);
         const credits = finiteOrNull(rec['credits']);
@@ -1053,11 +1385,24 @@ export class NetworkClient {
         break;
       case 'error': {
         const rec = asRecord(frame);
+        const code =
+          typeof rec['code'] === 'string' ? (rec['code'] as string) : 'server_error';
         this.dispatchLocal('error', {
-          code: typeof rec['code'] === 'string' ? (rec['code'] as string) : 'server_error',
+          code,
           message: typeof rec['message'] === 'string' ? (rec['message'] as string) : 'unspecified server error',
           raw: rec,
         });
+        // Spec 47 Phase 2: a refused resume (restart, expired grace, forged
+        // or already-consumed token) degrades to a plain rejoin so gameplay
+        // continues — the listener above just saw why.
+        if (code === 'resume_denied') {
+          this.resumePending = false;
+          this.sessionTokenValue = null;
+          if (this.joined !== null) {
+            const { username, faction, role } = this.joined;
+            this.join(username, faction, role);
+          }
+        }
         break;
       }
       default:
@@ -1091,6 +1436,18 @@ export class NetworkClient {
     this.worldClaims = Array.isArray(world['claims']) ? world['claims'] : [];
     this.worldRails = Array.isArray(world['rail_tracks']) ? world['rail_tracks'] : [];
 
+    // Spec 47 Phase 2: stash the resume credential and hydrate the
+    // authoritative shared-world views (server truth wins wholesale).
+    const sessionToken =
+      typeof frame['session_token'] === 'string' ? (frame['session_token'] as string) : null;
+    this.sessionTokenValue = sessionToken;
+    const veins = parseVeinArray(frame['veins']);
+    this.veinsState.clear();
+    for (const vein of veins) this.veinsState.set(vein.id, vein);
+    const waypoints = parseWaypointArray(frame['waypoints']);
+    this.waypointsState.clear();
+    for (const wp of waypoints) this.waypointsState.set(wp.id, wp);
+
     return {
       player: identity,
       state: asRecord(frame['state']),
@@ -1105,6 +1462,9 @@ export class NetworkClient {
       ownClaims: Array.isArray(frame['own_claims']) ? frame['own_claims'] : [],
       market: this.latestMarket,
       uptime: finiteOrNull(frame['uptime']) ?? 0,
+      sessionToken,
+      veins,
+      waypoints,
     };
   }
 
@@ -1393,6 +1753,47 @@ export class NetworkClient {
 
   get railsView(): readonly unknown[] {
     return this.worldRails;
+  }
+
+  /**
+   * Spec 47 Phase 2: HMAC session resume credential from the last `welcome`
+   * (`null` before joining or after a `resume_denied`). Persist it across
+   * reloads to enable seamless reconnects.
+   */
+  get sessionToken(): string | null {
+    return this.sessionTokenValue;
+  }
+
+  /** Spec 47 Phase 2: highest durable-event `seq` applied so far. */
+  get lastEventSeq(): number {
+    return this.lastSeq;
+  }
+
+  /** Spec 47 Phase 2: true while a RESUME is in flight (no verdict yet). */
+  get isResuming(): boolean {
+    return this.resumePending;
+  }
+
+  /** Spec 47 Phase 2: authoritative vein registry snapshot (server truth). */
+  veinsView(): VeinStateWire[] {
+    return [...this.veinsState.values()];
+  }
+
+  /** Look up one vein by id. */
+  getVein(id: string): VeinStateWire | undefined {
+    return this.veinsState.get(id);
+  }
+
+  /**
+   * Spec 47 Phase 2: squad waypoints still alive. Expiry is judged against
+   * the injected clock so tests stay deterministic.
+   */
+  waypointsView(now = this.clock()): WaypointWire[] {
+    const out: WaypointWire[] = [];
+    for (const wp of this.waypointsState.values()) {
+      if (wp.expiresAt > now || wp.expiresAt === 0) out.push(wp);
+    }
+    return out;
   }
 
   get lastHeartbeatAt(): number | null {

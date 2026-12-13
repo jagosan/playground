@@ -12,7 +12,21 @@
  *   CLAIM — stake a surface or subterranean claim for credits
  *   SET_HERALDRY — validate, persist and replicate the player's avatar
  *           heraldry (Spec 46 Phase 3); peers re-skin via `heraldry_updated`
+ *   PING_WAYPOINT — drop a squad 3D waypoint; fans out `waypoint_pinged`
+ *           with an authoritative id + expiry (Spec 47 Phase 2)
+ *   CHAT  — short squad text message; rate-limited and fanned out as
+ *           `chat_message` (Spec 47 Phase 2)
+ *   RESUME — re-attach a disconnected session with the HMAC session token
+ *           issued in `welcome`, replaying durable world events the client
+ *           missed (`vein_updated`, `claim_staked`, `rail_placed`,
+ *           `waypoint_pinged`, `waypoint_expired`, `chat_message`) and
+ *           preserving the player's authoritative position (Spec 47 Phase 2)
  *   PING  — connectivity probe (answered with PONG)
+ *
+ * Spec 47 Phase 2 also makes the shared world authoritative: a seeded
+ * registry of resource veins whose depletion/regeneration is server-owned
+ * (two clients can never double-mine an exhausted node), broadcast as
+ * `vein_updated` with monotonic `seq` stamps.
  *
  * A 20 Hz tick broadcasts per-player *delta* state — only the fields that
  * changed since the previous tick — to every connected client. Players,
@@ -24,7 +38,7 @@
  *   await server.stop();
  */
 
-import { randomUUID } from 'node:crypto';
+import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
 
@@ -80,6 +94,40 @@ export interface PlayerSimState {
   heraldry: PlayerHeraldry;
 }
 
+/**
+ * Spec 47 Phase 2: one authoritative resource vein. The server owns the
+ * registry (seeded deterministically so every shard run yields the same
+ * world, or injected verbatim by tests); `remaining` only ever changes on
+ * the server and every mutation is fanned out as a durable `vein_updated`
+ * frame, so two clients can never double-mine an exhausted node.
+ */
+export interface VeinState {
+  /** Wire-stable id shaped `vein-<resource>-<n>` (NetworkClient parses it). */
+  id: string;
+  resource: ResourceType;
+  x: number;
+  y: number;
+  z: number;
+  capacity: number;
+  remaining: number;
+  /** Units restored per second while below capacity. */
+  regenPerSecond: number;
+}
+
+/** Spec 47 Phase 2: a server-authoritative squad waypoint (`waypoint_pinged`). */
+export interface ServerWaypoint {
+  id: string;
+  player_id: string;
+  x: number;
+  y: number;
+  z: number;
+  label: string;
+  /** Server wall-clock ms. */
+  created_at: number;
+  /** Server wall-clock ms after which the waypoint is pruned. */
+  expires_at: number;
+}
+
 export interface LunarServerOptions {
   /** TCP port (default: PORT env var, else 3000). */
   port?: number;
@@ -97,6 +145,18 @@ export interface LunarServerOptions {
   marketSyncIntervalSeconds?: number;
   /** Enable Fastify's pino logger (default: false). */
   logger?: boolean;
+  /**
+   * Spec 47 Phase 2: secret for the HMAC-SHA256 session resume tokens.
+   * Defaults to `LUNAR_SESSION_SECRET` env, else a random per-boot secret
+   * (tokens then die with the process — acceptable for short-lived shards).
+   */
+  sessionSecret?: string;
+  /** Spec 47 Phase 2: how long a disconnected session stays resumable (ms, default 120 000; 0 disables). */
+  resumeGraceMs?: number;
+  /** Spec 47 Phase 2: override the seeded vein registry (tests / authored worlds). */
+  veins?: VeinState[];
+  /** Spec 47 Phase 2: seed for the generated vein registry. */
+  veinSeed?: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -143,6 +203,142 @@ const RESOURCE_TYPES: readonly ResourceType[] = [
   'helium3',
   'rare_earths',
 ];
+
+// -- Spec 47 Phase 2 tunables ---------------------------------------------------
+
+/** In-situ capacity of one vein per resource (kg). */
+export const VEIN_CAPACITY: Record<ResourceType, number> = {
+  regolith: 5_000,
+  water_ice: 2_000,
+  helium3: 500,
+  rare_earths: 1_000,
+};
+/** Units a vein restores per second while exhausted. */
+export const VEIN_REGEN_PER_SECOND: Record<ResourceType, number> = {
+  regolith: 8,
+  water_ice: 4,
+  helium3: 1,
+  rare_earths: 2,
+};
+export const DEFAULT_VEIN_COUNT = 12;
+export const DEFAULT_VEIN_SEED = 0x1c0ffe;
+/** Seconds between vein regeneration passes (driven off the 20 Hz tick). */
+export const VEIN_REGEN_INTERVAL_SECONDS = 5;
+
+export const DEFAULT_WAYPOINT_TTL_S = 120;
+export const MIN_WAYPOINT_TTL_S = 5;
+export const MAX_WAYPOINT_TTL_S = 3_600;
+export const MAX_WAYPOINT_LABEL = 64;
+
+export const MAX_CHAT_LENGTH = 240;
+/** Token-bucket chat limiter: burst size and refill (tokens/second). */
+export const CHAT_BURST_TOKENS = 5;
+export const CHAT_REFILL_TOKENS_PER_SECOND = 1;
+
+/** How long a disconnected player stays resumable via RESUME (ms). */
+export const DEFAULT_RESUME_GRACE_MS = 120_000;
+/** Session resume token lifetime (ms). */
+export const SESSION_TOKEN_TTL_MS = 30 * 60_000;
+/** Bounded ring of durable frames kept for `RESUME { last_seq }` replay. */
+export const REPLAY_LOG_LIMIT = 256;
+
+// ---------------------------------------------------------------------------
+// Spec 47 Phase 2 — session tokens (HMAC-SHA256, stateless)
+// ---------------------------------------------------------------------------
+
+/**
+ * Issues `{b64url(payload)}.{b64url(hmac)}` where the payload is
+ * `{ pid, exp }`. Stateless by design: the shard keeps no token table, only
+ * the shared secret, so tokens verify on any process that holds it.
+ */
+export function createSessionToken(secret: string, playerId: string, ttlMs = SESSION_TOKEN_TTL_MS): string {
+  const payload = Buffer.from(
+    JSON.stringify({ pid: playerId, exp: Date.now() + ttlMs }),
+    'utf8',
+  ).toString('base64url');
+  const sig = createHmac('sha256', secret).update(payload).digest('base64url');
+  return `${payload}.${sig}`;
+}
+
+/**
+ * Verifies signature (constant-time) and expiry. Returns the bound player id,
+ * or `null` for any malformed/forged/expired token — never throws.
+ */
+export function verifySessionToken(secret: string, token: string): string | null {
+  if (typeof token !== 'string') return null;
+  const dot = token.lastIndexOf('.');
+  if (dot <= 0 || dot === token.length - 1) return null;
+  const payload = token.slice(0, dot);
+  const provided = Buffer.from(token.slice(dot + 1), 'utf8');
+  const expected = Buffer.from(
+    createHmac('sha256', secret).update(payload).digest('base64url'),
+    'utf8',
+  );
+  if (provided.length !== expected.length) return null;
+  if (!timingSafeEqual(provided, expected)) return null;
+  let decoded: unknown;
+  try {
+    decoded = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+  } catch {
+    return null;
+  }
+  if (!isRecord(decoded)) return null;
+  if (typeof decoded['pid'] !== 'string') return null;
+  const exp = decoded['exp'];
+  if (typeof exp !== 'number' || !Number.isFinite(exp) || exp < Date.now()) return null;
+  return decoded['pid'];
+}
+
+// ---------------------------------------------------------------------------
+// Spec 47 Phase 2 — deterministic vein registry
+// ---------------------------------------------------------------------------
+
+/** Classic mulberry32 PRNG — deterministic across platforms. */
+function mulberry32(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2d7d7f) >>> 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/**
+ * Generates a reproducible vein field on a golden-angle spiral. Ids follow
+ * `vein-<resource>-<n>` so the client can derive the resource from the id.
+ */
+export function generateVeins(seed: number = DEFAULT_VEIN_SEED, count: number = DEFAULT_VEIN_COUNT): VeinState[] {
+  const rnd = mulberry32(seed);
+  const goldenAngle = 2.399963229728653;
+  const veins: VeinState[] = [];
+  for (let i = 0; i < count; i++) {
+    const resource: ResourceType = RESOURCE_TYPES[i % RESOURCE_TYPES.length] ?? 'regolith';
+    const angle = i * goldenAngle + rnd() * 0.4;
+    const radius = 60 + i * 28 + rnd() * 20;
+    const capacity = VEIN_CAPACITY[resource];
+    veins.push({
+      id: `vein-${resource}-${String(i).padStart(3, '0')}`,
+      resource,
+      x: Math.round(Math.cos(angle) * radius * 100) / 100,
+      y: Math.round(Math.sin(angle) * radius * 100) / 100,
+      z: 0,
+      capacity,
+      remaining: capacity,
+      regenPerSecond: VEIN_REGEN_PER_SECOND[resource],
+    });
+  }
+  return veins;
+}
+
+/** Strips control characters from a wire-supplied waypoint label. */
+function sanitizeWaypointLabel(value: unknown): string {
+  if (typeof value !== 'string') return 'Waypoint';
+  const cleaned = value.replace(/[\u0000-\u001f]/g, '').trim();
+  if (cleaned.length === 0) return 'Waypoint';
+  return cleaned.slice(0, MAX_WAYPOINT_LABEL);
+}
+
 
 // ---------------------------------------------------------------------------
 // Wire-protocol helpers — client input is `unknown` until proven otherwise
@@ -263,6 +459,23 @@ function hydrateHeraldryRow(row: PlayerHeraldryRow): PlayerHeraldry {
 // LunarServer
 // ---------------------------------------------------------------------------
 
+/** A disconnected session kept alive for token resume (Spec 47 Phase 2). */
+interface ResumeTicket {
+  playerId: string;
+  /** Frozen authoritative state — restored verbatim on a successful RESUME. */
+  state: PlayerSimState;
+  /** `eventSeq` at disconnect; replay floor when the client sends no `last_seq`. */
+  seqAtDisconnect: number;
+  /** Wall-clock ms after which the ticket (and the session) expires. */
+  expiresAt: number;
+}
+
+/** Token-bucket chat limiter state (Spec 47 Phase 2). */
+interface ChatTokenBucket {
+  tokens: number;
+  lastRefillMs: number;
+}
+
 export class LunarServer {
   /** The Fastify application (routes registered at construction). */
   public readonly app: FastifyInstance;
@@ -286,6 +499,24 @@ export class LunarServer {
   private readonly playerBySocket = new Map<WebSocket, string>();
   /** Field values last broadcast per player, for delta computation. */
   private readonly lastSent = new Map<string, Record<string, unknown>>();
+
+  // -- Spec 47 Phase 2 state ---------------------------------------------------
+
+  /** Authoritative vein registry (id → live state). */
+  private readonly veins = new Map<string, VeinState>();
+  /** Live squad waypoints (id → record); pruned on expiry by the tick. */
+  private readonly waypoints = new Map<string, ServerWaypoint>();
+  /** Disconnected sessions still inside the resume grace window. */
+  private readonly resumeTickets = new Map<string, ResumeTicket>();
+  /** Per-player chat token buckets. */
+  private readonly chatBuckets = new Map<string, ChatTokenBucket>();
+  /** Monotonic counter stamped onto every durable broadcast frame. */
+  private eventSeq = 0;
+  /** Bounded ring of durable frames for `RESUME { last_seq }` replay. */
+  private readonly replayLog: Array<{ seq: number; frame: Outbound }> = [];
+  private tickCount = 0;
+  private readonly sessionSecretString: string;
+  private readonly resumeGraceMs: number;
 
   private wss: WebSocketServer | null = null;
   private upgradeHandler:
@@ -321,6 +552,14 @@ export class LunarServer {
     this.market = options.market ?? new MarketEngine();
     this.marketSyncSeconds =
       options.marketSyncIntervalSeconds ?? MARKET_SYNC_INTERVAL_SECONDS;
+
+    // Spec 47 Phase 2: shared-world + session-resume wiring.
+    this.sessionSecretString =
+      options.sessionSecret ?? process.env.LUNAR_SESSION_SECRET ?? randomBytes(32).toString('hex');
+    this.resumeGraceMs = options.resumeGraceMs ?? DEFAULT_RESUME_GRACE_MS;
+    for (const vein of options.veins ?? generateVeins(options.veinSeed ?? DEFAULT_VEIN_SEED)) {
+      this.veins.set(vein.id, vein);
+    }
 
     this.app = Fastify({ logger: options.logger ?? false });
     this.registerRoutes();
@@ -386,6 +625,11 @@ export class LunarServer {
     this.playerBySocket.clear();
     this.states.clear();
     this.lastSent.clear();
+    this.resumeTickets.clear();
+    this.waypoints.clear();
+    this.chatBuckets.clear();
+    this.replayLog.length = 0;
+    this.eventSeq = 0;
 
     const wss = this.wss;
     this.wss = null;
@@ -508,8 +752,21 @@ export class LunarServer {
     // not delete the fresh binding.
     if (this.clients.get(playerId) === ws) {
       this.clients.delete(playerId);
+      const state = this.states.get(playerId);
       this.states.delete(playerId);
       this.lastSent.delete(playerId);
+      // Spec 47 Phase 2: freeze the authoritative state into a resume ticket
+      // so a token RESUME restores position verbatim instead of respawning
+      // the player at origin.
+      if (state !== undefined && this.resumeGraceMs > 0) {
+        this.resumeTickets.set(playerId, {
+          playerId,
+          state,
+          seqAtDisconnect: this.eventSeq,
+          expiresAt: Date.now() + this.resumeGraceMs,
+        });
+      }
+      this.chatBuckets.delete(playerId);
       this.broadcast({ type: 'player_left', player_id: playerId });
     }
   }
@@ -558,6 +815,15 @@ export class LunarServer {
         case 'MARKET_QUERY':
           // Client-initiated re-sync (market terminal "refresh" button).
           await this.broadcastMarketSync();
+          break;
+        case 'PING_WAYPOINT':
+          this.handlePingWaypoint(ws, payload);
+          break;
+        case 'CHAT':
+          this.handleChat(ws, payload);
+          break;
+        case 'RESUME':
+          this.handleResume(ws, payload);
           break;
         case 'PING':
           this.send(ws, { type: 'PONG', t: Date.now() });
@@ -634,6 +900,8 @@ export class LunarServer {
 
     this.clients.set(player.id, ws);
     this.playerBySocket.set(ws, player.id);
+    // A fresh JOIN is an explicit reset — drop any pending resume ticket.
+    this.resumeTickets.delete(player.id);
 
     // Spec 46 Phase 3: heraldry identity. A persisted row wins (suit identity
     // survives sessions); a first-time player gets an Among-Us-style drop-in
@@ -685,6 +953,11 @@ export class LunarServer {
     ]);
     const ownClaims = claims.filter((c) => c.player_id === player.id);
 
+    // Spec 47 Phase 2: stateless HMAC session token — the client keeps it in
+    // memory (or localStorage) and presents it via RESUME to re-attach after
+    // a socket drop without losing its position.
+    const sessionToken = createSessionToken(this.sessionSecretString, player.id);
+
     this.send(ws, {
       type: 'welcome',
       player: {
@@ -697,6 +970,10 @@ export class LunarServer {
       state: { ...state },
       // Spec 46 Phase 3: the client skins its own suit/buggy from this.
       heraldry,
+      // Spec 47 Phase 2: session resume credential + authoritative world.
+      session_token: sessionToken,
+      veins: this.veinList(),
+      waypoints: this.activeWaypoints(),
       resources:
         resources ?? {
           player_id: player.id,
@@ -787,6 +1064,27 @@ export class LunarServer {
     }
     const amount = clamp(num(payload.amount) ?? 1, 1, MAX_MINE_AMOUNT);
 
+    // Spec 47 Phase 2: authoritative vein depletion. When the frame names a
+    // registered vein, its `remaining` pool caps the extraction and an
+    // exhausted node refuses further mining for everyone.
+    const veinId = typeof payload.vein_id === 'string' ? payload.vein_id : '';
+    const vein = veinId.length > 0 ? this.veins.get(veinId) : undefined;
+    if (vein !== undefined) {
+      if (vein.resource !== resource) {
+        this.sendError(
+          ws,
+          'vein_mismatch',
+          `vein ${vein.id} yields ${vein.resource}, not ${resource}`,
+        );
+        return;
+      }
+      if (vein.remaining <= 0) {
+        this.sendError(ws, 'vein_depleted', `vein ${vein.id} is exhausted`);
+        return;
+      }
+    }
+    const yieldAmount = vein !== undefined ? Math.min(amount, vein.remaining) : amount;
+
     // Claim permission at the player's current position:
     //  - another player's active claim blocks extraction outright
     //  - unclaimed ground yields only raw regolith
@@ -804,28 +1102,36 @@ export class LunarServer {
       return;
     }
 
-    const earned = Math.round(amount * RESOURCE_PRICES[resource]);
+    const earned = Math.round(yieldAmount * RESOURCE_PRICES[resource]);
     // One atomic unit of work: physical stock, its tradable mirror, and the
     // extraction bounty all land or none do. (Two separate calls here used to
     // leave a window where credits paid without the ore being banked.)
     const commodity = MarketEngine.commodityForLegacyResource(resource);
     const updated = await this.db.creditExtraction(
       playerId,
-      { [resource]: amount },
+      { [resource]: yieldAmount },
       earned,
-      commodity === undefined ? {} : { [commodity]: amount },
+      commodity === undefined ? {} : { [commodity]: yieldAmount },
     );
     const player = await this.db.getPlayer(playerId);
     if (player !== undefined) state.credits = player.credits;
 
+    // Spec 47 Phase 2: bank the depletion and tell the shard — durable so a
+    // resuming peer replays it and never re-mines the same kilotons.
+    if (vein !== undefined) {
+      vein.remaining = Math.max(0, vein.remaining - yieldAmount);
+      this.broadcastDurable({ type: 'vein_updated', vein: { ...vein } });
+    }
+
     this.send(ws, {
       type: 'mine_result',
       resource,
-      amount,
+      amount: yieldAmount,
       earned,
       resources: updated,
       inventory: await this.db.getInventory(playerId),
       credits: state.credits,
+      ...(vein !== undefined ? { vein: { ...vein } } : {}),
     });
   }
 
@@ -915,7 +1221,9 @@ export class LunarServer {
 
     state.credits = debited;
     this.send(ws, { type: 'claim_result', ok: true, claim, credits: debited });
-    this.broadcast({ type: 'claim_staked', claim }, playerId);
+    // Spec 47 Phase 2: the claim beacon is durable — late joiners get it from
+    // `welcome.world.claims`, dropping peers replay it via `claim_staked`.
+    this.broadcastDurable({ type: 'claim_staked', claim }, playerId);
   }
 
   // -- SET_HERALDRY -------------------------------------------------------------
@@ -1160,7 +1468,8 @@ export class LunarServer {
       gauge: track.gauge,
       built_by: playerId,
     });
-    this.broadcast({
+    // Spec 47 Phase 2: durable — resuming peers replay missed rail.
+    this.broadcastDurable({
       type: 'rail_placed',
       rail_id: track.id,
       p0,
@@ -1169,6 +1478,221 @@ export class LunarServer {
       gauge: track.gauge,
       built_by: playerId,
     });
+  }
+
+  // -- PING_WAYPOINT (Spec 47 Phase 2) ----------------------------------------------
+
+  /**
+   * Drop a squad 3D waypoint. The server mints the authoritative id and
+   * expiry (clients must never agree on timestamps on their own) and fans
+   * `{ waypoint }` out to every connected client — including the sender —
+   * as a durable `waypoint_pinged` frame. Waypoints are pruned by the tick
+   * once `expires_at` passes, broadcasting `waypoint_expired`.
+   */
+  private handlePingWaypoint(ws: WebSocket, payload: Record<string, unknown>): void {
+    const playerId = this.requirePlayerId(ws);
+    if (playerId === null) return;
+    const state = this.states.get(playerId);
+    if (state === undefined) return;
+
+    const x = num(payload.x);
+    const y = num(payload.y);
+    const z = num(payload.z);
+    if (
+      x === undefined ||
+      y === undefined ||
+      z === undefined ||
+      Math.abs(x) > MAX_POSITION ||
+      Math.abs(y) > MAX_POSITION ||
+      Math.abs(z) > MAX_POSITION
+    ) {
+      this.sendError(ws, 'bad_waypoint', `x, y and z must be finite (|axis| <= ${MAX_POSITION})`);
+      return;
+    }
+    const ttl = clamp(num(payload.ttl_seconds) ?? DEFAULT_WAYPOINT_TTL_S, MIN_WAYPOINT_TTL_S, MAX_WAYPOINT_TTL_S);
+
+    const now = Date.now();
+    const waypoint: ServerWaypoint = {
+      id: randomUUID(),
+      player_id: playerId,
+      x,
+      y,
+      z,
+      label: sanitizeWaypointLabel(payload.label),
+      created_at: now,
+      expires_at: now + Math.round(ttl * 1000),
+    };
+    this.waypoints.set(waypoint.id, waypoint);
+    this.broadcastDurable({ type: 'waypoint_pinged', waypoint: { ...waypoint } });
+  }
+
+  // -- CHAT (Spec 47 Phase 2) ---------------------------------------------------------
+
+  /**
+   * Squad text message. Trimmed, length-capped, and rate-limited with a per
+   * player token bucket ({@link CHAT_BURST_TOKENS} burst,
+   * {@link CHAT_REFILL_TOKENS_PER_SECOND}/s refill). Durable so a resuming
+   * squadmate replays the conversation it missed.
+   */
+  private handleChat(ws: WebSocket, payload: Record<string, unknown>): void {
+    const playerId = this.requirePlayerId(ws);
+    if (playerId === null) return;
+    const state = this.states.get(playerId);
+    if (state === undefined) return;
+
+    const text = typeof payload.text === 'string' ? payload.text.replace(/[\u0000-\u001f]/g, '').trim() : '';
+    if (text.length === 0) {
+      this.sendError(ws, 'bad_chat', 'text must be a non-empty string');
+      return;
+    }
+    if (text.length > MAX_CHAT_LENGTH) {
+      this.sendError(ws, 'bad_chat', `text must be at most ${MAX_CHAT_LENGTH} characters`);
+      return;
+    }
+    if (!this.takeChatToken(playerId)) {
+      this.sendError(ws, 'chat_throttled', 'you are transmitting too fast — hold on');
+      return;
+    }
+    this.broadcastDurable({
+      type: 'chat_message',
+      player_id: playerId,
+      username: state.username,
+      text,
+      t: Date.now(),
+    });
+  }
+
+  /** Token-bucket gate for CHAT. True = transmit allowed, false = throttled. */
+  private takeChatToken(playerId: string): boolean {
+    const now = Date.now();
+    let bucket = this.chatBuckets.get(playerId);
+    if (bucket === undefined) {
+      bucket = { tokens: CHAT_BURST_TOKENS, lastRefillMs: now };
+      this.chatBuckets.set(playerId, bucket);
+    }
+    const elapsedS = (now - bucket.lastRefillMs) / 1000;
+    if (elapsedS > 0) {
+      bucket.tokens = Math.min(CHAT_BURST_TOKENS, bucket.tokens + elapsedS * CHAT_REFILL_TOKENS_PER_SECOND);
+      bucket.lastRefillMs = now;
+    }
+    if (bucket.tokens < 1) return false;
+    bucket.tokens -= 1;
+    return true;
+  }
+
+  // -- RESUME (Spec 47 Phase 2) ---------------------------------------------------------
+
+  /**
+   * Re-attach a dropped session without resetting the player.
+   *
+   * `{ token, last_seq? }` — `token` is the HMAC session credential issued in
+   * `welcome`; `last_seq` (optional) is the highest durable `seq` the client
+   * has applied. On success the frozen authoritative sim state is restored
+   * (position and all), the socket is bound to the player, durable frames
+   * newer than `last_seq` are replayed from the bounded ring, and peers get
+   * the usual `player_joined`. Any invalid, forged, expired or already-used
+   * token gets `resume_denied` — the client falls back to a fresh JOIN.
+   */
+  private handleResume(ws: WebSocket, payload: Record<string, unknown>): void {
+    const token = typeof payload.token === 'string' ? payload.token : '';
+    const playerId = verifySessionToken(this.sessionSecretString, token);
+    if (playerId === null) {
+      this.sendError(ws, 'resume_denied', 'invalid or expired session token');
+      return;
+    }
+    if (this.clients.has(playerId)) {
+      this.sendError(ws, 'resume_denied', 'player is already connected');
+      return;
+    }
+    const ticket = this.resumeTickets.get(playerId);
+    if (ticket === undefined || ticket.expiresAt < Date.now()) {
+      this.resumeTickets.delete(playerId);
+      this.sendError(ws, 'resume_denied', 'no resumable session for this token');
+      return;
+    }
+    // Single-use: consume the ticket before doing anything else.
+    this.resumeTickets.delete(playerId);
+
+    this.clients.set(playerId, ws);
+    this.playerBySocket.set(ws, playerId);
+    this.states.set(playerId, ticket.state);
+    this.lastSent.delete(playerId); // force a full delta snapshot
+
+    const clientSeq = num(payload.last_seq);
+    const replayFloor = clientSeq !== undefined ? clientSeq : ticket.seqAtDisconnect;
+    const replay = this.replayLog.filter((entry) => entry.seq > replayFloor);
+
+    this.send(ws, {
+      type: 'resumed',
+      player_id: playerId,
+      state: { ...ticket.state },
+      replayed: replay.length,
+      last_seq: this.eventSeq,
+    });
+    for (const entry of replay) this.send(ws, entry.frame);
+
+    this.broadcast(
+      { type: 'player_joined', player_id: playerId, state: { ...ticket.state } },
+      playerId,
+    );
+  }
+
+  // -- shared-world views ------------------------------------------------------------
+
+  /**
+   * Tick pass: restore {@link VEIN_REGEN_PER_SECOND} units per vein for the
+   * elapsed regen interval and broadcast a durable `vein_updated` for every
+   * vein whose pool actually moved.
+   */
+  private regenerateVeinsPass(): void {
+    const deltaS = VEIN_REGEN_INTERVAL_SECONDS;
+    for (const vein of this.veins.values()) {
+      if (vein.remaining >= vein.capacity) continue;
+      const before = vein.remaining;
+      vein.remaining = Math.min(vein.capacity, vein.remaining + vein.regenPerSecond * deltaS);
+      if (vein.remaining !== before) {
+        this.broadcastDurable({ type: 'vein_updated', vein: { ...vein } });
+      }
+    }
+  }
+
+  /** Tick pass: prune expired squad waypoints and tell the shard. */
+  private expireWaypointsPass(): void {
+    if (this.waypoints.size === 0) return;
+    const now = Date.now();
+    for (const [id, wp] of this.waypoints) {
+      if (wp.expires_at > now) continue;
+      this.waypoints.delete(id);
+      this.broadcastDurable({ type: 'waypoint_expired', waypoint_id: id });
+    }
+  }
+
+  /** Tick pass: drop resume tickets whose grace window has elapsed. */
+  private expireResumeTicketsPass(): void {
+    if (this.resumeTickets.size === 0) return;
+    const now = Date.now();
+    for (const [playerId, ticket] of this.resumeTickets) {
+      if (ticket.expiresAt <= now) this.resumeTickets.delete(playerId);
+    }
+  }
+
+  /** Snapshot of the authoritative vein registry (welcome frames, tests). */
+  veinList(): VeinState[] {
+    return [...this.veins.values()].map((v) => ({ ...v }));
+  }
+
+  /** Live waypoints whose expiry has not passed yet. */
+  activeWaypoints(now = Date.now()): ServerWaypoint[] {
+    const out: ServerWaypoint[] = [];
+    for (const wp of this.waypoints.values()) {
+      if (wp.expires_at > now) out.push({ ...wp });
+    }
+    return out;
+  }
+
+  /** Monotonic durable-event sequence counter. */
+  get durableSeq(): number {
+    return this.eventSeq;
   }
 
   // -- market sync ---------------------------------------------------------------------------
@@ -1218,6 +1742,17 @@ export class LunarServer {
    * (`{ id, ...changedFields }`), keeping 20 Hz traffic cheap.
    */
   private tick(): void {
+    this.tickCount += 1;
+
+    // Spec 47 Phase 2: shared-world maintenance runs on cheap cadences even
+    // with no clients connected (vein state is authoritative regardless).
+    const regenEvery = Math.max(1, Math.round(VEIN_REGEN_INTERVAL_SECONDS * TICK_RATE_HZ));
+    if (this.tickCount % regenEvery === 0) this.regenerateVeinsPass();
+    if (this.tickCount % TICK_RATE_HZ === 0) {
+      this.expireWaypointsPass();
+      this.expireResumeTicketsPass();
+    }
+
     if (this.clients.size === 0) return;
 
     const deltas: Array<Record<string, unknown>> = [];
@@ -1256,6 +1791,21 @@ export class LunarServer {
   }
 
   // -- send helpers ----------------------------------------------------------------------------
+
+  /**
+   * Spec 47 Phase 2: broadcast a *durable* world event — stamped with the
+   * monotonic `seq` counter and retained in the bounded replay ring so a
+   * resuming client can request everything it missed (`RESUME { last_seq }`).
+   * Tick deltas, market syncs and acks stay non-durable.
+   */
+  private broadcastDurable(message: Outbound, exceptPlayerId?: string): Outbound {
+    this.eventSeq += 1;
+    const stamped: Outbound = { ...message, seq: this.eventSeq };
+    this.replayLog.push({ seq: this.eventSeq, frame: stamped });
+    if (this.replayLog.length > REPLAY_LOG_LIMIT) this.replayLog.shift();
+    this.broadcast(stamped, exceptPlayerId);
+    return stamped;
+  }
 
   /** Sends one JSON frame to a single client (no-op unless OPEN). */
   send(ws: WebSocket, message: Outbound): void {
