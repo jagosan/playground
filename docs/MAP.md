@@ -39,6 +39,11 @@
 - `docs/architecture/40-mandalorian-nevarro-frontier.md`: Mandalorian Nevarro Frontier (M1) — standalone Babylon.js game reusing LunarWorldGenerator, 9.81 m/s² grounded walking, Z-6 jetpack flight, Season 1 Nevarro town, and Playground lobby entry.
 - `docs/architecture/44-mandalorian-android-mobile-ux-and-pwa.md`: Frontier Hunter (Mandalorian) Android mobile UX — floating virtual dual-sticks, combat/utility touch cluster, tactile haptics, DPR clamping, safe-area HUD, and fullscreen PWA.
 - `docs/architecture/45-mandalorian-mobile-hud-and-touch-visual-polish.md`: Frontier Hunter mobile HUD & touch visual polish — circular glassmorphic discs, thumb-arc layout, compact landscape telemetry, and symmetrical dual-stick rings.
+- `docs/architecture/46-lunar-frontier-avatar-customizer-and-heraldry.md`: Avatar builder & heraldry customizer — Among-Us-style drop-in color assignment, 16 palettes, 32+ procedural `RawTexture` logos applied to EVA suit, buggy, claim flags & base banners.
+- `docs/architecture/47-lunar-frontier-realtime-multiplayer-and-cloud-shards.md`: Real-time multiplayer hardening — 2–16 CCU baseline, quantitative Tier 2/3 expansion triggers, remote suit/buggy replication, spatial AOI & cloud K8s/Litestream serving.
+- `docs/architecture/48-lunar-frontier-persistent-bases-offline-sim-and-delegation.md`: Cross-session base persistence, 24/7 1 Hz offline automation simulator & player-avatar task delegation visible on the 20 Hz multiplayer feed.
+- `docs/architecture/49-lunar-frontier-agent-management-k8s-substrate-ax.md`: Agent-management paradigm on Kubernetes — Agent Substrate `gVisor` sandboxes (`<500ms` suspend/resume, `atenet-egress`) + `github.com/google/ax` `Task`/`Workspace` lifecycle.
+- `docs/architecture/50-lunar-frontier-spherical-moon-and-historic-sites.md`: True-scale spherical Moon ($R = 1,737.4\,\text{km}$), Float64 PCPF + floating-origin ENU rendering, LRO LOLA DEM quadtree, Apollo 11 exclusion barrier & Chang'e/Yutu artifacts.
 - `docs/architecture/15-subagent-context-pruning-and-turn-budgeting.md`: Subagent context pruning, N-3 turn-budget circuit breaker, AST extraction, and Beehive Neo4j symbol discovery.
 - `specs/`:
   - `specs/00-system-overview.md`: Project vision, minigame architecture, rendering stack.
@@ -76,6 +81,11 @@
   - `specs/40-mandalorian-nevarro-frontier.md`: Mandalorian Nevarro Frontier (M1) — Season 1 town walk & Z-6 jetpack flight, LunarWorldGenerator reuse, Beskar avatar & Playground lobby integration.
   - `specs/44-mandalorian-android-mobile-ux-and-pwa.md`: Frontier Hunter (Mandalorian) Android mobile UX — floating virtual dual-sticks, full combat/utility touch cluster, tactile haptics, 1.5x DPR clamping, safe-area HUD, and fullscreen PWA.
   - `specs/45-mandalorian-mobile-hud-and-touch-visual-polish.md`: Frontier Hunter mobile HUD & touch visual polish — circular glassmorphic action discs, zero-collision thumb arc, compact landscape telemetry, and symmetrical dual-stick rings.
+  - `specs/46-lunar-frontier-avatar-customizer-and-heraldry.md`: Avatar builder & heraldry customizer — Among-Us-style drop-in color assignment, 16 palettes, 32+ procedural emblems, unified suit/buggy/flag/base skinning & DB/WS sync.
+  - `specs/47-lunar-frontier-realtime-multiplayer-and-cloud-shards.md`: Real-time multiplayer system, scale assumptions (2–16 CCU), Tier 2/3 expansion triggers, remote peer replication, session resume & cloud K8s/CDN deployment.
+  - `specs/48-lunar-frontier-persistent-bases-offline-sim-and-delegation.md`: Cross-session base persistence, 24/7 real-time offline automation simulator & player-avatar task delegation ("mine regolith and build out base").
+  - `specs/49-lunar-frontier-agent-management-k8s-substrate-ax.md`: Kubernetes agent-management architecture with Agent Substrate sandboxes (`gVisor`, `<500ms` suspend/resume) & `github.com/google/ax` task lifecycle.
+  - `specs/50-lunar-frontier-spherical-moon-and-historic-sites.md`: True-scale spherical Moon ($R = 1,737.4\,\text{km}$), technology stack impact analysis, floating-origin ENU + LRO LOLA DEM quadtree, Apollo 11 barrier & Chang'e/Yutu artifacts.
 
 ## Lunar Frontier Multiplayer & Economy Subsystem (Spec 12)
 - `games/lunar-frontier/server/`: Fastify + `ws` server, SQLite schema, market pricing, 20Hz tick (`LunarServer.ts`, `Database.ts`).
