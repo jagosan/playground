@@ -56,6 +56,15 @@ import {
   type SuitState,
 } from '../physics/TraversalPhysics.ts';
 import { worldToBabylon } from '../engine/CameraRig.ts';
+import {
+  resolveHeraldryColors,
+  sanitizePlayerHeraldry,
+  type PlayerHeraldry,
+} from '../cosmetics/HeraldryCatalog.ts';
+import {
+  createHeraldryColor3,
+  getHeraldryTextureAtlas,
+} from '../cosmetics/HeraldryTextureAtlas.ts';
 
 /** Helmet eye height above boot soles, metres. */
 export const DEFAULT_HEAD_HEIGHT = 1.62;
@@ -906,6 +915,14 @@ export class EvaSuitAvatar {
   private acrobaticActive = false;
   private lamp: SpotLight | null = null;
   private materials: PBRMaterial[] = [];
+  /** Spec 46 Phase 2: direct material handles for live heraldry re-skinning. */
+  private armorMat: PBRMaterial | null = null;
+  private trimMat: PBRMaterial | null = null;
+  private visorMat: PBRMaterial | null = null;
+  private currentHeraldry: PlayerHeraldry | null = null;
+  /** Spec 46 Phase 2: chestplate & PLSS emblem decal planes (kept out of getMeshes() 56-mesh contract). */
+  private chestDecalMesh: Mesh | null = null;
+  private plssDecalMesh: Mesh | null = null;
 
   private lampOn: boolean;
   /**
@@ -1012,6 +1029,9 @@ export class EvaSuitAvatar {
 
     this.buildAvatar(this.scene);
     this.built = true;
+    if (this.currentHeraldry !== null) {
+      this.applyHeraldry(this.currentHeraldry);
+    }
     this.syncTransform(this.last);
     return this;
   }
@@ -1061,8 +1081,15 @@ export class EvaSuitAvatar {
 
     EvaSuitAvatar.disposeQuietly(this.lamp);
     this.lamp = null;
+    EvaSuitAvatar.disposeQuietly(this.chestDecalMesh);
+    this.chestDecalMesh = null;
+    EvaSuitAvatar.disposeQuietly(this.plssDecalMesh);
+    this.plssDecalMesh = null;
     for (const mesh of this.parts) EvaSuitAvatar.disposeQuietly(mesh);
     this.parts = [];
+    this.armorMat = null;
+    this.trimMat = null;
+    this.visorMat = null;
     this.visor = null;
     this.torso = null;
     this.upperBody = null;
@@ -1104,6 +1131,99 @@ export class EvaSuitAvatar {
   }
 
   // -- accessors -----------------------------------------------------------------
+
+  /**
+   * Spec 46 Phase 2: apply player heraldry colors and procedural crest decals
+   * to the EVA suit (armor plating, hardware trim, visor tint/glow, plus
+   * chestplate and PLSS backpack emblem planes). Safe to call before `init()`
+   * (deferred until meshes exist) or after `dispose()` (bookkeeping only).
+   */
+  applyHeraldry(heraldry: PlayerHeraldry): void {
+    const sanitized = sanitizePlayerHeraldry(heraldry);
+    this.currentHeraldry = sanitized;
+
+    if (!this.built || this.disposed || this.scene === null || this.upperBody === null) {
+      return;
+    }
+
+    const colors = resolveHeraldryColors(sanitized);
+    if (this.armorMat !== null) {
+      this.armorMat.albedoColor = createHeraldryColor3(colors.primaryHex);
+    }
+    if (this.trimMat !== null) {
+      this.trimMat.albedoColor = createHeraldryColor3(colors.secondaryHex);
+    }
+    if (this.visorMat !== null) {
+      this.visorMat.albedoColor = createHeraldryColor3(colors.visorHex);
+      this.visorMat.emissiveColor = createHeraldryColor3(colors.emissiveHex).scale(0.18);
+    }
+
+    const emblemMat = getHeraldryTextureAtlas(this.scene).getEmblemMaterial(sanitized);
+    const p = this.prefix;
+
+    if (this.chestDecalMesh === null) {
+      const chestDecal = MeshBuilder.CreatePlane(
+        `${p}-heraldry-chest`,
+        { width: 0.15, height: 0.15 },
+        this.scene,
+      );
+      chestDecal.parent = this.upperBody;
+      chestDecal.position.set(
+        0,
+        GEO.pectoralPlate.y,
+        GEO.pectoralPlate.z + GEO.pectoralPlate.depth * 0.5 + 0.015,
+      );
+      chestDecal.rotation.y = Math.PI;
+      chestDecal.isPickable = false;
+      chestDecal.receiveShadows = false;
+      this.chestDecalMesh = chestDecal;
+    }
+    this.chestDecalMesh.material = emblemMat;
+
+    if (this.plssDecalMesh === null) {
+      const plssDecal = MeshBuilder.CreatePlane(
+        `${p}-heraldry-plss`,
+        { width: 0.18, height: 0.18 },
+        this.scene,
+      );
+      plssDecal.parent = this.upperBody;
+      plssDecal.position.set(
+        0,
+        GEO.plss.pack.y,
+        GEO.plss.pack.z - GEO.plss.pack.depth * 0.5 - 0.008,
+      );
+      plssDecal.isPickable = false;
+      plssDecal.receiveShadows = false;
+      this.plssDecalMesh = plssDecal;
+    }
+    this.plssDecalMesh.material = emblemMat;
+  }
+
+  /** Last applied player heraldry, or null if default Spec 30 stock skin is active. */
+  getHeraldry(): PlayerHeraldry | null {
+    return this.currentHeraldry !== null ? { ...this.currentHeraldry } : null;
+  }
+
+  /** Mounted chestplate + PLSS emblem decal planes (empty before first `applyHeraldry`). */
+  getHeraldryDecalMeshes(): Mesh[] {
+    const out: Mesh[] = [];
+    if (this.chestDecalMesh !== null) out.push(this.chestDecalMesh);
+    if (this.plssDecalMesh !== null) out.push(this.plssDecalMesh);
+    return out;
+  }
+
+  /** Direct material handles mutated by `applyHeraldry` (inspection / test readback). */
+  getHeraldryMaterials(): {
+    readonly armor: PBRMaterial | null;
+    readonly trim: PBRMaterial | null;
+    readonly visor: PBRMaterial | null;
+  } {
+    return {
+      armor: this.armorMat,
+      trim: this.trimMat,
+      visor: this.visorMat,
+    };
+  }
 
   /** The owned physics suit — advance it through `update()`, not directly. */
   getPhysics(): LunarEvaSuit {
@@ -1624,6 +1744,9 @@ export class EvaSuitAvatar {
     gold.environmentIntensity = 0.05;
 
     this.materials = [armor, gasket, hardware, gold];
+    this.armorMat = armor;
+    this.trimMat = hardware;
+    this.visorMat = gold;
     this.root = new TransformNode(`${p}-avatar`, scene);
     const upperBody = new TransformNode(`${p}-upper-body`, scene);
     upperBody.parent = this.root;

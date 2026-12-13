@@ -166,6 +166,55 @@ import {
 } from '../base/LifeSupportHydroponics.ts';
 import { PointLight } from '@babylonjs/core/Lights/pointLight.js';
 import { ParticleSystem } from '@babylonjs/core/Particles/particleSystem.js';
+import {
+  resolveHeraldryColors,
+  sanitizePlayerHeraldry,
+  type PlayerHeraldry,
+} from '../cosmetics/HeraldryCatalog.ts';
+import {
+  createHeraldryColor3,
+  getHeraldryTextureAtlas,
+} from '../cosmetics/HeraldryTextureAtlas.ts';
+
+/** Spec 46 Phase 2: whether a hoisted pennant marks a field ClaimBeacon or a Home Base entrance. */
+export type HeraldryFlagKind = 'claim_beacon' | 'base_banner';
+
+/** Spec 46 Phase 2: placement & sizing parameters for a procedural heraldry flag. */
+export interface HeraldryFlagOptions {
+  /** Unique identifier (e.g. `claim-he3-01` or `base-banner-alpha`). */
+  id: string;
+  /** World-frame X coordinate (metres). */
+  worldX: number;
+  /** World-frame Y coordinate (metres). */
+  worldY: number;
+  /** Optional explicit Z elevation (clamped via raise-never-bury against terrain elevation). */
+  worldZ?: number;
+  /** Default `'claim_beacon'`. */
+  kind?: HeraldryFlagKind;
+  /** Override mast height in metres (default 4.2 for claim_beacon, 7.5 for base_banner). */
+  poleHeight?: number;
+  /** Override flag cloth width in metres (default 1.8 for claim_beacon, 3.0 for base_banner). */
+  flagWidth?: number;
+  /** Override flag cloth height in metres (default 0.9 for claim_beacon, 1.5 for base_banner). */
+  flagHeight?: number;
+  /** Initial yaw orientation in radians (default 0). */
+  yawRad?: number;
+}
+
+/** Spec 46 Phase 2: live hoisted claim flag / base banner assembly. */
+export interface HeraldryFlagEntry {
+  readonly id: string;
+  readonly kind: HeraldryFlagKind;
+  readonly root: TransformNode;
+  readonly pole: Mesh;
+  readonly cloth: Mesh;
+  readonly beaconBulb: Mesh;
+  readonly beaconMat: PBRMaterial;
+  readonly worldPosition: { x: number; y: number; z: number };
+  heraldry: PlayerHeraldry;
+  baseClothYaw: number;
+  phaseOffset: number;
+}
 
 /**
  * Spec 39 Phase 3: procedural Tier 1 hydroponic vat row returned by
@@ -1001,6 +1050,13 @@ export class WorldScene {
   /** Spec 39 Phase 3: shared algae culture material (growth-pulse modulated). */
   private hydroponicsAlgaeMat: PBRMaterial | null = null;
 
+  /** Spec 46 Phase 2: hoisted claim-beacon flags & base entrance banners. */
+  private heraldryFlags = new Map<string, HeraldryFlagEntry>();
+  /** Spec 46 Phase 2: shared brushed-titanium mast material for hoisted flags. */
+  private heraldryPoleMat: PBRMaterial | null = null;
+  /** Spec 46 Phase 2: elapsed seconds driving subtle flag pennant flutter. */
+  private heraldryFlagClockS = 0;
+
   constructor(options: WorldSceneOptions = {}) {
     this.options = {
       ...options,
@@ -1124,6 +1180,11 @@ export class WorldScene {
       const dtMs = this.engine?.getDeltaTime() ?? 16.7;
       this.updateHydroponics(dtMs / 1000);
     }
+    // Spec 46 Phase 2: subtle heraldry pennant flutter.
+    if (this.heraldryFlags.size > 0) {
+      const dtMs = this.engine?.getDeltaTime() ?? 16.7;
+      this.updateHeraldryFlags(dtMs / 1000);
+    }
     // Spec 23 §2.1.4: re-evaluate the Hapke opposition surge against the
     // current camera view before every frame is submitted.
     this.updateOppositionSurge();
@@ -1171,6 +1232,10 @@ export class WorldScene {
     // Spec 39 Phase 3: hydroponic vat growth-cycle tick.
     if (this.hydroponics !== null) {
       this.updateHydroponics(dtMs / 1000);
+    }
+    // Spec 46 Phase 2: subtle heraldry pennant flutter.
+    if (this.heraldryFlags.size > 0) {
+      this.updateHeraldryFlags(dtMs / 1000);
     }
     if (this.xcorpCitadel === null) return null;
     return this.xcorpCitadel.update(dtMs / 1000, playerWorldPos);
@@ -1528,6 +1593,44 @@ export class WorldScene {
       this.coreMiningRig = null;
     }
 
+    // Spec 46 Phase 2: tear down hoisted heraldry claim flags & base banners.
+    for (const entry of this.heraldryFlags.values()) {
+      try {
+        entry.cloth.dispose();
+      } catch {
+        /* already gone */
+      }
+      try {
+        entry.pole.dispose();
+      } catch {
+        /* already gone */
+      }
+      try {
+        entry.beaconBulb.dispose();
+      } catch {
+        /* already gone */
+      }
+      try {
+        entry.beaconMat.dispose();
+      } catch {
+        /* already gone */
+      }
+      try {
+        entry.root.dispose();
+      } catch {
+        /* already gone */
+      }
+    }
+    this.heraldryFlags.clear();
+    if (this.heraldryPoleMat !== null) {
+      try {
+        this.heraldryPoleMat.dispose();
+      } catch {
+        /* already gone */
+      }
+      this.heraldryPoleMat = null;
+    }
+
     for (const mesh of this.entities) mesh.parent = null;
     this.entities.clear();
 
@@ -1734,6 +1837,216 @@ export class WorldScene {
       }
     }
     this.npcBots = [];
+  }
+
+  // -- Spec 46 Phase 2: procedural claim flags & base entrance banners ----------
+
+  /**
+   * Hoist a procedural claim flag (`claim_beacon`) or home-base entrance
+   * banner (`base_banner`) textured with the owner's `primaryHex`,
+   * `secondaryHex`, and centered `logoId` crest via `HeraldryTextureAtlas`.
+   *
+   * Idempotent by `options.id`: calling again with an existing ID re-skins
+   * that flag in place. Uses raise-never-bury terrain clamping so flags never
+   * sink beneath procedural regolith undulations.
+   */
+  hoistHeraldryFlag(
+    options: HeraldryFlagOptions,
+    heraldry: PlayerHeraldry,
+  ): HeraldryFlagEntry | null {
+    if (this.disposed || this.scene === null) return null;
+    const sanitized = sanitizePlayerHeraldry(heraldry);
+
+    const existing = this.heraldryFlags.get(options.id);
+    if (existing !== undefined) {
+      this.applyHeraldryToFlag(options.id, sanitized);
+      return existing;
+    }
+
+    const scene = this.scene;
+    const kind: HeraldryFlagKind = options.kind ?? 'claim_beacon';
+    const poleHeight = options.poleHeight ?? (kind === 'base_banner' ? 7.5 : 4.2);
+    const flagWidth = options.flagWidth ?? (kind === 'base_banner' ? 3.0 : 1.8);
+    const flagHeight = options.flagHeight ?? (kind === 'base_banner' ? 1.5 : 0.9);
+    const yawRad = options.yawRad ?? 0;
+
+    // Raise-never-bury ground elevation clamp (WorldScene invariant).
+    const groundZ = this.analyticGroundHeight(options.worldX, options.worldY);
+    const seatZ = Math.max(options.worldZ ?? groundZ, groundZ);
+    const worldPos = { x: options.worldX, y: options.worldY, z: seatZ };
+
+    if (this.heraldryPoleMat === null) {
+      const poleMat = new PBRMaterial('heraldry-flag-pole-mat', scene);
+      poleMat.albedoColor = new Color3(0.76, 0.78, 0.82);
+      poleMat.metallic = 0.88;
+      poleMat.roughness = 0.28;
+      poleMat.environmentIntensity = 0.05;
+      this.heraldryPoleMat = poleMat;
+    }
+
+    const colors = resolveHeraldryColors(sanitized);
+    const flagMat = getHeraldryTextureAtlas(scene).getFlagMaterial(sanitized);
+
+    const root = new TransformNode(`heraldry-flag-root-${options.id}`, scene);
+    const babylonPos = worldToBabylon(worldPos);
+    root.position.set(babylonPos.x, babylonPos.y, babylonPos.z);
+    root.rotation.y = yawRad;
+    if (this.terrainRoot !== null) {
+      root.parent = this.terrainRoot;
+    }
+
+    const poleDiameter = kind === 'base_banner' ? 0.16 : 0.1;
+    const pole = MeshBuilder.CreateCylinder(
+      `heraldry-flag-pole-${options.id}`,
+      { diameter: poleDiameter, height: poleHeight, tessellation: 10 },
+      scene,
+    );
+    pole.material = this.heraldryPoleMat;
+    pole.parent = root;
+    pole.position.set(0, poleHeight * 0.5, 0);
+    pole.isPickable = true;
+
+    const beaconMat = new PBRMaterial(`heraldry-flag-beacon-mat-${options.id}`, scene);
+    const emissiveColor = createHeraldryColor3(colors.emissiveHex);
+    beaconMat.albedoColor = emissiveColor;
+    beaconMat.emissiveColor = emissiveColor;
+    beaconMat.metallic = 0.1;
+    beaconMat.roughness = 0.25;
+    beaconMat.environmentIntensity = 0.05;
+
+    const bulbDiameter = kind === 'base_banner' ? 0.34 : 0.22;
+    const beaconBulb = MeshBuilder.CreateSphere(
+      `heraldry-flag-beacon-${options.id}`,
+      { diameter: bulbDiameter, segments: 10 },
+      scene,
+    );
+    beaconBulb.material = beaconMat;
+    beaconBulb.parent = root;
+    beaconBulb.position.set(0, poleHeight + bulbDiameter * 0.45, 0);
+    beaconBulb.isPickable = false;
+
+    const cloth = MeshBuilder.CreatePlane(
+      `heraldry-flag-cloth-${options.id}`,
+      { width: flagWidth, height: flagHeight },
+      scene,
+    );
+    cloth.material = flagMat;
+    cloth.parent = root;
+    cloth.position.set(
+      flagWidth * 0.5 + poleDiameter * 0.5,
+      poleHeight - flagHeight * 0.5 - 0.12,
+      0,
+    );
+    cloth.isPickable = true;
+
+    const entry: HeraldryFlagEntry = {
+      id: options.id,
+      kind,
+      root,
+      pole,
+      cloth,
+      beaconBulb,
+      beaconMat,
+      worldPosition: worldPos,
+      heraldry: sanitized,
+      baseClothYaw: 0,
+      phaseOffset: this.heraldryFlags.size * 1.37,
+    };
+
+    this.heraldryFlags.set(options.id, entry);
+    return entry;
+  }
+
+  /**
+   * Re-skin a single hoisted claim flag or base banner in place with updated
+   * heraldry colors and emblem crest. Returns true if the flag existed.
+   */
+  applyHeraldryToFlag(flagId: string, heraldry: PlayerHeraldry): boolean {
+    if (this.disposed || this.scene === null) return false;
+    const entry = this.heraldryFlags.get(flagId);
+    if (entry === undefined) return false;
+
+    const sanitized = sanitizePlayerHeraldry(heraldry);
+    const colors = resolveHeraldryColors(sanitized);
+    const flagMat = getHeraldryTextureAtlas(this.scene).getFlagMaterial(sanitized);
+
+    entry.cloth.material = flagMat;
+    const emissiveColor = createHeraldryColor3(colors.emissiveHex);
+    entry.beaconMat.albedoColor = emissiveColor;
+    entry.beaconMat.emissiveColor = emissiveColor;
+    entry.heraldry = sanitized;
+    return true;
+  }
+
+  /**
+   * Spec 46 Phase 2 unified `applyHeraldry()` entry point for claim flags and
+   * base banners. If `flagId` is given, updates that flag; otherwise updates
+   * all hoisted heraldry flags in the scene. Returns the count updated.
+   */
+  applyHeraldry(heraldry: PlayerHeraldry, flagId?: string): number {
+    if (flagId !== undefined) {
+      return this.applyHeraldryToFlag(flagId, heraldry) ? 1 : 0;
+    }
+    let updated = 0;
+    for (const id of this.heraldryFlags.keys()) {
+      if (this.applyHeraldryToFlag(id, heraldry)) {
+        updated += 1;
+      }
+    }
+    return updated;
+  }
+
+  /** Lookup a hoisted claim flag / base banner by ID. */
+  getHeraldryFlag(flagId: string): HeraldryFlagEntry | null {
+    return this.heraldryFlags.get(flagId) ?? null;
+  }
+
+  /** Snapshot of all currently hoisted claim flags & base banners. */
+  getHeraldryFlags(): HeraldryFlagEntry[] {
+    return Array.from(this.heraldryFlags.values());
+  }
+
+  /** Remove and dispose a single hoisted flag by ID. */
+  removeHeraldryFlag(flagId: string): boolean {
+    const entry = this.heraldryFlags.get(flagId);
+    if (entry === undefined) return false;
+    this.heraldryFlags.delete(flagId);
+    try {
+      entry.cloth.dispose();
+    } catch {
+      /* noop */
+    }
+    try {
+      entry.pole.dispose();
+    } catch {
+      /* noop */
+    }
+    try {
+      entry.beaconBulb.dispose();
+    } catch {
+      /* noop */
+    }
+    try {
+      entry.beaconMat.dispose();
+    } catch {
+      /* noop */
+    }
+    try {
+      entry.root.dispose();
+    } catch {
+      /* noop */
+    }
+    return true;
+  }
+
+  /** Subtle vibrational pennant flutter driven by `render()` and `update()`. */
+  private updateHeraldryFlags(dtS: number): void {
+    if (!Number.isFinite(dtS) || dtS <= 0) return;
+    this.heraldryFlagClockS += dtS;
+    for (const entry of this.heraldryFlags.values()) {
+      entry.cloth.rotation.y =
+        entry.baseClothYaw + Math.sin(this.heraldryFlagClockS * 2.2 + entry.phaseOffset) * 0.08;
+    }
   }
 
   // -- Spec 25 §2.4: derelict rival-team outposts --------------------------------

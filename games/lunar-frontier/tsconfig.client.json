@@ -32,6 +32,7 @@
     "src/audio/LunarAudioSystem.ts",
     "src/audio/TactileHaptics.ts",
     "src/cosmetics/HeraldryCatalog.ts",
+    "src/cosmetics/HeraldryTextureAtlas.ts",
     "src/ui/LunarHUD.ts",
     "src/engine/index.ts",
     "src/engine/WorldScene.ts",

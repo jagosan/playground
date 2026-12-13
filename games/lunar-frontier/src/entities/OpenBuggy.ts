@@ -82,6 +82,15 @@ import {
   type BuggyStats,
   type InstalledUpgrades,
 } from '../garage/BuggyUpgradeSystem.ts';
+import {
+  resolveHeraldryColors,
+  sanitizePlayerHeraldry,
+  type PlayerHeraldry,
+} from '../cosmetics/HeraldryCatalog.ts';
+import {
+  createHeraldryColor3,
+  getHeraldryTextureAtlas,
+} from '../cosmetics/HeraldryTextureAtlas.ts';
 
 /** Distance within which the prospector can drop into the driver seat (m). */
 export const MOUNT_RADIUS_M = 3.5;
@@ -608,6 +617,13 @@ export class OpenBuggy {
   private beamConeMaterial: StandardMaterial | null = null;
   private beamConeHighMaterial: StandardMaterial | null = null;
   private materials: PBRMaterial[] = [];
+  /** Spec 46 Phase 2: direct material handles for live heraldry re-skinning. */
+  private frameMat: PBRMaterial | null = null;
+  private trimMat: PBRMaterial | null = null;
+  private lightbarMat: PBRMaterial | null = null;
+  private currentHeraldry: PlayerHeraldry | null = null;
+  /** Spec 46 Phase 2: hood & side-panel emblem plates (kept out of getMeshes() 69-mesh contract). */
+  private heraldryDecalMeshes: Mesh[] = [];
   /** Procedural textures owned by the entity (dash, carbon weave). */
   private ownedTextures: RawTexture[] = [];
 
@@ -700,6 +716,9 @@ export class OpenBuggy {
 
     this.buildRover(this.scene);
     this.built = true;
+    if (this.currentHeraldry !== null) {
+      this.applyHeraldry(this.currentHeraldry);
+    }
     this.syncTransform(this.last, 0);
     // Spec 36 Phase 3: canisters that latched before/without a scene get
     // their bed meshes now that the chassis hierarchy exists.
@@ -774,8 +793,13 @@ export class OpenBuggy {
     this.beamConeMaterial = null;
     OpenBuggy.disposeQuietly(this.beamConeHighMaterial);
     this.beamConeHighMaterial = null;
+    for (const decal of this.heraldryDecalMeshes) OpenBuggy.disposeQuietly(decal);
+    this.heraldryDecalMeshes = [];
     for (const mesh of this.parts) OpenBuggy.disposeQuietly(mesh);
     this.parts = [];
+    this.frameMat = null;
+    this.trimMat = null;
+    this.lightbarMat = null;
     this.wheels = [];
     this.chassis = null;
     this.cargoCrates = null;
@@ -807,6 +831,100 @@ export class OpenBuggy {
   }
 
   // -- accessors -----------------------------------------------------------------
+
+  /**
+   * Spec 46 Phase 2: apply player heraldry colors and procedural crest plates
+   * to the open buggy (tubular roll-cage/frame, accent trim, lightbar tint,
+   * plus hood and side-panel emblem plates). Safe to call before `init()`
+   * (deferred until meshes exist) or after `dispose()` (bookkeeping only).
+   */
+  applyHeraldry(heraldry: PlayerHeraldry): void {
+    const sanitized = sanitizePlayerHeraldry(heraldry);
+    this.currentHeraldry = sanitized;
+
+    if (!this.built || this.disposed || this.scene === null || this.chassisBody === null) {
+      return;
+    }
+
+    const colors = resolveHeraldryColors(sanitized);
+    if (this.frameMat !== null) {
+      this.frameMat.albedoColor = createHeraldryColor3(colors.primaryHex);
+    }
+    if (this.trimMat !== null) {
+      this.trimMat.albedoColor = createHeraldryColor3(colors.secondaryHex);
+    }
+    if (this.lightbarMat !== null) {
+      this.lightbarMat.albedoColor = createHeraldryColor3(colors.visorHex);
+      this.lightbarMat.emissiveColor = createHeraldryColor3(colors.emissiveHex);
+    }
+
+    const emblemMat = getHeraldryTextureAtlas(this.scene).getEmblemMaterial(sanitized);
+    const p = this.prefix;
+
+    if (this.heraldryDecalMeshes.length === 0) {
+      const hoodPlate = MeshBuilder.CreatePlane(
+        `${p}-heraldry-hood`,
+        { width: 0.42, height: 0.42 },
+        this.scene,
+      );
+      hoodPlate.parent = this.chassisBody;
+      hoodPlate.position.set(0, 0.35 + 0.14 + 0.008, 1.15);
+      hoodPlate.rotation.x = Math.PI / 2;
+      hoodPlate.isPickable = false;
+      hoodPlate.receiveShadows = false;
+
+      const sidePlateL = MeshBuilder.CreatePlane(
+        `${p}-heraldry-side-l`,
+        { width: 0.28, height: 0.28 },
+        this.scene,
+      );
+      sidePlateL.parent = this.chassisBody;
+      sidePlateL.position.set(GEO.chassis.width * 0.5 + 0.01, 0.18, 0.25);
+      sidePlateL.rotation.y = -Math.PI / 2;
+      sidePlateL.isPickable = false;
+      sidePlateL.receiveShadows = false;
+
+      const sidePlateR = MeshBuilder.CreatePlane(
+        `${p}-heraldry-side-r`,
+        { width: 0.28, height: 0.28 },
+        this.scene,
+      );
+      sidePlateR.parent = this.chassisBody;
+      sidePlateR.position.set(-GEO.chassis.width * 0.5 - 0.01, 0.18, 0.25);
+      sidePlateR.rotation.y = Math.PI / 2;
+      sidePlateR.isPickable = false;
+      sidePlateR.receiveShadows = false;
+
+      this.heraldryDecalMeshes = [hoodPlate, sidePlateL, sidePlateR];
+    }
+
+    for (const plate of this.heraldryDecalMeshes) {
+      plate.material = emblemMat;
+    }
+  }
+
+  /** Last applied player heraldry, or null if default stock livery is active. */
+  getHeraldry(): PlayerHeraldry | null {
+    return this.currentHeraldry !== null ? { ...this.currentHeraldry } : null;
+  }
+
+  /** Mounted hood + side-panel emblem plates (empty before first `applyHeraldry`). */
+  getHeraldryDecalMeshes(): Mesh[] {
+    return [...this.heraldryDecalMeshes];
+  }
+
+  /** Direct material handles mutated by `applyHeraldry` (inspection / test readback). */
+  getHeraldryMaterials(): {
+    readonly frame: PBRMaterial | null;
+    readonly trim: PBRMaterial | null;
+    readonly lightbar: PBRMaterial | null;
+  } {
+    return {
+      frame: this.frameMat,
+      trim: this.trimMat,
+      lightbar: this.lightbarMat,
+    };
+  }
 
   /** The owned physics buggy — advance it through `update()`, not directly. */
   getPhysics(): LunarBuggy {
@@ -2117,6 +2235,9 @@ export class OpenBuggy {
     lens.disableLighting = true;
 
     this.materials = [gold, hazard, aluminum, tire, powdercoat, carbon, polished, taillightMat, dashMat, ledMat, lens];
+    this.frameMat = powdercoat;
+    this.trimMat = hazard;
+    this.lightbarMat = ledMat;
     this.root = new TransformNode(`${p}-rover`, scene);
 
     // Unified rigid chassis body node: all chassis elements share this transform
