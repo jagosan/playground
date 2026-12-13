@@ -28,6 +28,13 @@
  * (two clients can never double-mine an exhausted node), broadcast as
  * `vein_updated` with monotonic `seq` stamps.
  *
+ * Spec 47 Phase 3 adds observability and spatial interest management:
+ * Prometheus `/metrics` (connected players, tick p50/p95/p99, WS bytes/s,
+ * DB latency), a `/ready` readiness probe (DB + tick-loop health), and an
+ * optional (`interestManagement` / `LUNAR_INTEREST_MANAGEMENT`) 500 m
+ * grid-cell AOI filter that culls the 20 Hz delta fan-out to neighbours —
+ * the Tier 2 expansion path from the spec.
+ *
  * A 20 Hz tick broadcasts per-player *delta* state — only the fields that
  * changed since the previous tick — to every connected client. Players,
  * claims, and resource ledgers persist through DatabaseManager ('../database').
@@ -63,6 +70,12 @@ import {
   validatePlayerHeraldry,
   type PlayerHeraldry,
 } from '../cosmetics/HeraldryCatalog';
+import {
+  DEFAULT_INTEREST_RADIUS_M,
+  InterestManager,
+  METRICS_CONTENT_TYPE,
+  ServerMetrics,
+} from './InterestManager';
 
 // ---------------------------------------------------------------------------
 // Domain types
@@ -157,6 +170,16 @@ export interface LunarServerOptions {
   veins?: VeinState[];
   /** Spec 47 Phase 2: seed for the generated vein registry. */
   veinSeed?: number;
+  /**
+   * Spec 47 Phase 3 (Tier 2 feature flag): route the 20 Hz `tick` delta
+   * fan-out through the 500 m grid-cell AOI filter so distant peers are
+   * culled per viewer. Positions are *always* tracked on the interest grid
+   * (cheap) so the flag can flip at the Tier-2 threshold without a restart.
+   * Default: `LUNAR_INTEREST_MANAGEMENT` env (`1`/`true`), else `false`.
+   */
+  interestManagement?: boolean;
+  /** Spec 47 Phase 3: AOI radius in metres (default 500). */
+  interestRadiusM?: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -241,6 +264,43 @@ export const DEFAULT_RESUME_GRACE_MS = 120_000;
 export const SESSION_TOKEN_TTL_MS = 30 * 60_000;
 /** Bounded ring of durable frames kept for `RESUME { last_seq }` replay. */
 export const REPLAY_LOG_LIMIT = 256;
+
+// -- Spec 47 Phase 3 tunables ----------------------------------------------------
+
+/** `/ready` fails if the tick loop has not completed a tick in this long (ms). */
+export const READY_TICK_STALE_MS = 2_000;
+/** Histogram upper bounds (ms) for tick duration — p95 gate sits at 25 ms. */
+export const TICK_DURATION_BUCKETS_MS: readonly number[] = [1, 5, 5, 10, 25, 50, 100, 100, 250, 1000];
+/** Histogram upper bounds (seconds) for DB query latency. */
+export const DB_LATENCY_BUCKETS_S: readonly number[] = [0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 1];
+
+/** Metric names exported on `/metrics` (Spec 47 §3.3 observability). */
+export const METRIC_NAMES = {
+  playersConnected: 'lunar_players_connected',
+  uptimeSeconds: 'lunar_uptime_seconds',
+  ticksTotal: 'lunar_ticks_total',
+  tickDurationMs: 'lunar_tick_duration_ms',
+  wsBytesSent: 'lunar_ws_bytes_sent_total',
+  wsBytesReceived: 'lunar_ws_bytes_received_total',
+  dbQuerySeconds: 'lunar_db_query_duration_seconds',
+  interestEnabled: 'lunar_interest_enabled',
+  interestEntities: 'lunar_interest_entities',
+  interestCells: 'lunar_interest_cells',
+  interestQueries: 'lunar_interest_queries_total',
+  interestPeersVisible: 'lunar_interest_peers_visible_total',
+  interestPeersCulled: 'lunar_interest_peers_culled_total',
+} as const;
+
+/**
+ * Byte size of a raw `ws` frame payload (Buffer, fragment array, or
+ * ArrayBuffer). Defensive: never throws on unexpected shapes.
+ */
+function inboundByteLength(raw: WebSocket.RawData): number {
+  if (Buffer.isBuffer(raw)) return raw.length;
+  if (Array.isArray(raw)) return raw.reduce((total, part) => total + part.length, 0);
+  if (raw instanceof ArrayBuffer) return raw.byteLength;
+  return Buffer.byteLength(String(raw));
+}
 
 // ---------------------------------------------------------------------------
 // Spec 47 Phase 2 — session tokens (HMAC-SHA256, stateless)
@@ -518,6 +578,20 @@ export class LunarServer {
   private readonly sessionSecretString: string;
   private readonly resumeGraceMs: number;
 
+  // -- Spec 47 Phase 3 state -----------------------------------------------------
+
+  /** Whether AOI-filtered tick fan-out is active (Tier 2 feature flag). */
+  private readonly interestEnabled: boolean;
+  /**
+   * 500 m grid AOI registry. Positions are tracked unconditionally (JOIN /
+   * MOVE / RESUME / disconnect hooks) so the flag gates only the *routing*.
+   */
+  public readonly interest: InterestManager;
+  /** Prometheus registry backing `/metrics`. */
+  public readonly metrics = new ServerMetrics();
+  /** Wall-clock ms of the most recent completed tick (0 before first tick). */
+  private lastTickAt = 0;
+
   private wss: WebSocketServer | null = null;
   private upgradeHandler:
     | ((req: IncomingMessage, socket: Duplex, head: Buffer) => void)
@@ -560,6 +634,13 @@ export class LunarServer {
     for (const vein of options.veins ?? generateVeins(options.veinSeed ?? DEFAULT_VEIN_SEED)) {
       this.veins.set(vein.id, vein);
     }
+
+    // Spec 47 Phase 3: interest management flag + AOI grid.
+    const envInterest = process.env.LUNAR_INTEREST_MANAGEMENT?.trim().toLowerCase();
+    this.interestEnabled =
+      options.interestManagement ??
+      (envInterest === '1' || envInterest === 'true' || envInterest === 'on');
+    this.interest = new InterestManager(options.interestRadiusM ?? DEFAULT_INTEREST_RADIUS_M);
 
     this.app = Fastify({ logger: options.logger ?? false });
     this.registerRoutes();
@@ -628,6 +709,7 @@ export class LunarServer {
     this.resumeTickets.clear();
     this.waypoints.clear();
     this.chatBuckets.clear();
+    this.interest.clear();
     this.replayLog.length = 0;
     this.eventSeq = 0;
 
@@ -654,6 +736,7 @@ export class LunarServer {
     // state is a DB reference plus a reserve mirror that `initialize()`
     // re-reads from disk anyway.
     this.startedAt = 0;
+    this.lastTickAt = 0;
   }
 
   /** Seconds since start() (0 when stopped). */
@@ -671,17 +754,56 @@ export class LunarServer {
       uptime: this.uptimeSeconds(),
     }));
 
+    // Spec 47 Phase 3: Kubernetes ReadinessProbe target. Verifies the DB is
+    // reachable AND the 20 Hz tick loop is alive (running, timer attached,
+    // last tick fresh) before traffic is routed to this pod.
+    this.app.get('/ready', async (_request, reply) => {
+      const reasons: string[] = [];
+      if (!this.running) reasons.push('server_not_running');
+      if (this.tickTimer === null) reasons.push('tick_loop_stopped');
+      else if (this.lastTickAt !== 0 && Date.now() - this.lastTickAt > READY_TICK_STALE_MS) {
+        reasons.push('tick_loop_stale');
+      }
+      try {
+        await this.timedDb(() => this.db.listClaims());
+      } catch {
+        reasons.push('database_unreachable');
+      }
+      this.refreshMetricsGauges();
+      if (reasons.length > 0) {
+        return reply.code(503).send({ status: 'not_ready', reasons });
+      }
+      return {
+        status: 'ready',
+        players: this.clients.size,
+        uptime: this.uptimeSeconds(),
+        tick_ms: this.lastTickAt === 0 ? null : Date.now() - this.lastTickAt,
+      };
+    });
+
+    // Spec 47 Phase 3: Prometheus text exposition (0.0.4). Gauges are
+    // refreshed on every scrape; counters/histograms accumulate in-process.
+    this.app.get('/metrics', async (_request, reply) => {
+      this.refreshMetricsGauges();
+      reply.header('content-type', METRICS_CONTENT_TYPE);
+      return this.metrics.render();
+    });
+
     this.app.get('/api/world', async () => {
-      const [claims, infrastructure, rail_tracks] = await Promise.all([
-        this.db.listClaims(),
-        this.db.listInfrastructure(),
-        this.db.listRailTracks('active'),
-      ]);
-      return { claims, infrastructure, rail_tracks };
+      return this.timedDb(async () => {
+        const [claims, infrastructure, rail_tracks] = await Promise.all([
+          this.db.listClaims(),
+          this.db.listInfrastructure(),
+          this.db.listRailTracks('active'),
+        ]);
+        return { claims, infrastructure, rail_tracks };
+      });
     });
 
     /** Read-only market terminal feed (prices, reserves, base references). */
-    this.app.get('/api/market', async () => this.market.getMarketSnapshot());
+    this.app.get('/api/market', async () =>
+      this.timedDb(async () => this.market.getMarketSnapshot()),
+    );
   }
 
   // -- WebSocket plumbing --------------------------------------------------------
@@ -767,6 +889,8 @@ export class LunarServer {
         });
       }
       this.chatBuckets.delete(playerId);
+      // Spec 47 Phase 3: evict the player from the AOI grid.
+      this.interest.remove(playerId);
       this.broadcast({ type: 'player_left', player_id: playerId });
     }
   }
@@ -774,6 +898,12 @@ export class LunarServer {
   // -- inbound dispatch ----------------------------------------------------------
 
   private async onSocketMessage(ws: WebSocket, raw: WebSocket.RawData): Promise<void> {
+    // Spec 47 Phase 3: inbound WS bandwidth counter (bytes/sec = rate()).
+    this.metrics.incCounter(
+      METRIC_NAMES.wsBytesReceived,
+      'Total WebSocket payload bytes received by the shard.',
+      inboundByteLength(raw),
+    );
     let msg: unknown;
     try {
       msg = JSON.parse(raw.toString());
@@ -943,6 +1073,9 @@ export class LunarServer {
     };
     this.states.set(player.id, state);
     this.lastSent.delete(player.id); // force a full snapshot on the first tick
+    // Spec 47 Phase 3: register on the AOI grid (tracking is unconditional;
+    // the Tier 2 flag gates only whether tick fan-out consults it).
+    this.interest.upsert(player.id, state.x, state.y);
 
     const [claims, infrastructure, resources, inventory, rail_tracks] = await Promise.all([
       this.db.listClaims(),
@@ -1042,6 +1175,9 @@ export class LunarServer {
     state.vy = clamp(num(payload.vy) ?? 0, -maxSpeed, maxSpeed);
     state.vz = clamp(num(payload.vz) ?? 0, -maxSpeed, maxSpeed);
     state.mode = mode;
+    // Spec 47 Phase 3: keep the AOI grid fresh — cheap when the player
+    // stays inside their current cell (no rehash).
+    this.interest.move(playerId, x, y);
     // Position changes propagate to peers through the 20 Hz delta tick.
   }
 
@@ -1617,6 +1753,8 @@ export class LunarServer {
     this.playerBySocket.set(ws, playerId);
     this.states.set(playerId, ticket.state);
     this.lastSent.delete(playerId); // force a full delta snapshot
+    // Spec 47 Phase 3: re-register the resumed player on the AOI grid.
+    this.interest.upsert(playerId, ticket.state.x, ticket.state.y);
 
     const clientSeq = num(payload.last_seq);
     const replayFloor = clientSeq !== undefined ? clientSeq : ticket.seqAtDisconnect;
@@ -1713,7 +1851,9 @@ export class LunarServer {
    * a terminal can render curve headroom.
    */
   async broadcastMarketSync(): Promise<void> {
-    await this.market.syncReserves();
+    await this.timedDb(async () => {
+      await this.market.syncReserves();
+    });
     const snapshot = this.market.getMarketSnapshot();
     this.broadcast({
       type: 'market_sync',
@@ -1729,10 +1869,22 @@ export class LunarServer {
 
   private startTick(): void {
     this.tickTimer = setInterval(() => {
+      // Spec 47 Phase 3: every tick is timed (p50/p95/p99 on /metrics); a
+      // sustained p95 > 25 ms is the Tier 2 expansion trigger.
+      const startedAtMs = performance.now();
       try {
         this.tick();
       } catch {
         /* a failing tick must never kill the process */
+      } finally {
+        this.lastTickAt = Date.now();
+        this.metrics.observe(
+          METRIC_NAMES.tickDurationMs,
+          'Duration of one authoritative server tick in milliseconds.',
+          TICK_DURATION_BUCKETS_MS,
+          performance.now() - startedAtMs,
+        );
+        this.metrics.incCounter(METRIC_NAMES.ticksTotal, 'Authoritative ticks executed since boot.');
       }
     }, 1000 / TICK_RATE_HZ);
   }
@@ -1770,7 +1922,16 @@ export class LunarServer {
     }
 
     if (deltas.length === 0) return;
-    this.broadcast({ type: 'tick', t: Date.now(), players: deltas });
+    const frame: Outbound = { type: 'tick', t: Date.now(), players: deltas };
+
+    // Spec 47 Phase 3: with interest management on (Tier 2), each viewer
+    // receives only the deltas of peers inside its 500 m AOI (plus its own),
+    // turning the O(N²) broadcast fan-out into O(N·neighbours).
+    if (this.interestEnabled) {
+      this.broadcastTickFiltered(frame, deltas);
+      return;
+    }
+    this.broadcast(frame);
   }
 
   private snapshotFields(state: PlayerSimState): Record<string, unknown> {
@@ -1810,7 +1971,13 @@ export class LunarServer {
   /** Sends one JSON frame to a single client (no-op unless OPEN). */
   send(ws: WebSocket, message: Outbound): void {
     if (ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify(message));
+      const data = JSON.stringify(message);
+      this.metrics.incCounter(
+        METRIC_NAMES.wsBytesSent,
+        'Total WebSocket payload bytes sent by the shard.',
+        Buffer.byteLength(data),
+      );
+      ws.send(data);
     }
   }
 
@@ -1822,10 +1989,108 @@ export class LunarServer {
   broadcast(message: Outbound, exceptPlayerId?: string): void {
     if (this.clients.size === 0) return;
     const data = JSON.stringify(message);
+    const bytes = Buffer.byteLength(data);
+    let sentTo = 0;
     for (const [playerId, ws] of this.clients) {
       if (playerId === exceptPlayerId) continue;
-      if (ws.readyState === WebSocket.OPEN) ws.send(data);
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(data);
+        sentTo += 1;
+      }
     }
+    if (sentTo > 0) {
+      this.metrics.incCounter(
+        METRIC_NAMES.wsBytesSent,
+        'Total WebSocket payload bytes sent by the shard.',
+        bytes * sentTo,
+      );
+    }
+  }
+
+  // -- Spec 47 Phase 3 helpers -------------------------------------------------------
+
+  /**
+   * AOI-filtered 20 Hz tick fan-out: every viewer receives only the deltas
+   * of peers inside its interest radius (its own delta always included).
+   * Viewers whose filtered frame would be empty are skipped entirely.
+   */
+  private broadcastTickFiltered(frame: Outbound, deltas: Array<Record<string, unknown>>): void {
+    for (const [playerId, ws] of this.clients) {
+      if (ws.readyState !== WebSocket.OPEN) continue;
+      const visible = this.interest.visibleSetTo(playerId);
+      visible.add(playerId); // a client always sees itself
+      let peerHits = 0;
+      const filtered = deltas.filter((delta) => {
+        const id = delta['id'];
+        if (typeof id === 'string' && visible.has(id)) {
+          if (id !== playerId) peerHits += 1;
+          return true;
+        }
+        return false;
+      });
+      this.metrics.incCounter(
+        METRIC_NAMES.interestPeersVisible,
+        'Peer deltas delivered across viewers (interest-managed fan-out).',
+        peerHits,
+      );
+      this.metrics.incCounter(
+        METRIC_NAMES.interestPeersCulled,
+        'Peer deltas culled per viewer by AOI filtering.',
+        Math.max(0, deltas.length - filtered.length),
+      );
+      if (filtered.length === 0) continue;
+      this.send(ws, filtered.length === deltas.length ? frame : { ...frame, players: filtered });
+    }
+  }
+
+  /** Runs one DB-backed operation, observing its latency in seconds. */
+  private async timedDb<T>(fn: () => Promise<T>): Promise<T> {
+    const startedAtMs = performance.now();
+    try {
+      return await fn();
+    } finally {
+      this.metrics.observe(
+        METRIC_NAMES.dbQuerySeconds,
+        'Latency of shard DB query groups in seconds.',
+        DB_LATENCY_BUCKETS_S,
+        (performance.now() - startedAtMs) / 1000,
+      );
+    }
+  }
+
+  /** Pushes point-in-time gauges before a `/metrics` scrape or `/ready` probe. */
+  private refreshMetricsGauges(): void {
+    this.metrics.setGauge(
+      METRIC_NAMES.playersConnected,
+      'WebSocket clients currently connected to this shard.',
+      this.clients.size,
+    );
+    this.metrics.setGauge(
+      METRIC_NAMES.uptimeSeconds,
+      'Seconds since this shard started (0 when stopped).',
+      this.uptimeSeconds(),
+    );
+    const stats = this.interest.stats();
+    this.metrics.setGauge(
+      METRIC_NAMES.interestEnabled,
+      '1 when 500 m grid AOI culling of the 20 Hz tick fan-out is active (Tier 2).',
+      this.interestEnabled ? 1 : 0,
+    );
+    this.metrics.setGauge(
+      METRIC_NAMES.interestEntities,
+      'Player entities currently registered on the interest grid.',
+      stats.entities,
+    );
+    this.metrics.setGauge(
+      METRIC_NAMES.interestCells,
+      'Non-empty 500 m interest grid cells currently allocated.',
+      stats.cells,
+    );
+    this.metrics.setGauge(
+      METRIC_NAMES.interestQueries,
+      'AOI visibility queries served since boot.',
+      stats.queries,
+    );
   }
 }
 
