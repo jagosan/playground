@@ -22,6 +22,12 @@ export default defineConfig({
   // Relative asset URLs → the build is host-path agnostic (Cloudflare Pages,
   // Nginx sub-folder, GitHub Pages project pages).
   base: './',
+  // Spec 47 §3.3 (TASK-PLAY-094d): the static bundle resolves the shard
+  // endpoint at load via NetworkClient.detectServerUrl(): build-time
+  // `VITE_WS_URL` env (e.g. `docker build --build-arg VITE_WS_URL=wss://…`),
+  // runtime `globalThis.LUNAR_WS_URL` injection, then same-origin `/ws`
+  // (routed by the Ingress in deploy/k8s/). Leave VITE_WS_URL unset for
+  // same-origin deployments.
   root: CLIENT_ROOT,
   // Spec 33 Phase 1: `public/` holds manifest.webmanifest + PWA icons; Vite
   // copies it verbatim into dist so the static artifact stays CDN-droppable.

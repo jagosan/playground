@@ -1,0 +1,16 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: lunar-shard-data
+  namespace: lunar-frontier
+  labels:
+    app.kubernetes.io/name: lunar-frontier
+    app.kubernetes.io/component: shard
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      # SQLite WAL shard + Litestream snapshot cache headroom.
+      storage: 10Gi
+  # storageClassName: standard   # set per-cluster (GKE pd-balanced, EBS gp3, Longhorn, …)

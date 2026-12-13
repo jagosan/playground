@@ -1,0 +1,76 @@
+# TLS termination + WebSocket-aware routing (Spec 47 §3.3).
+#  - `/ws`   → authoritative shard (long-lived wss:// upgrades, 3600 s timeouts)
+#  - `/api`, `/ready`, `/metrics` → shard HTTP surface
+#  - `/`     → static Vite bundle (same-origin; VITE_WS_URL stays empty)
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: lunar-frontier
+  namespace: lunar-frontier
+  labels:
+    app.kubernetes.io/name: lunar-frontier
+  annotations:
+    # --- TLS ---
+    cert-manager.io/cluster-issuer: letsencrypt-prod
+    nginx.ingress.kubernetes.io/ssl-protocols: TLSv1.2 TLSv1.3
+    # --- WebSocket upgrade + long-lived connection timeouts (3600 s) ---
+    # proxy_http_version 1.1 + "Connection: upgrade" is implicit for nginx
+    # Ingress when Upgrade headers arrive; the timeouts must be raised or idle
+    # game sessions are severed at the 60 s default.
+    nginx.ingress.kubernetes.io/proxy-http-version: "1.1"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-connect-timeout: "10"
+    # GKE Ingress / Gateway equivalent knob (harmless on nginx controllers):
+    cloud.google.com/websocket-frontend-timeout: "3600s"
+    # --- CORS restricted to the production web origin ---
+    nginx.ingress.kubernetes.io/enable-cors: "true"
+    nginx.ingress.kubernetes.io/cors-allow-origin: "https://lunar.jagosan.com"
+    nginx.ingress.kubernetes.io/cors-allow-methods: "GET, POST, OPTIONS"
+    nginx.ingress.kubernetes.io/cors-allow-headers: "Content-Type, Authorization"
+    nginx.ingress.kubernetes.io/cors-allow-credentials: "false"
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts:
+        - lunar.jagosan.com
+      secretName: lunar-frontier-tls
+  rules:
+    - host: lunar.jagosan.com
+      http:
+        paths:
+          - path: /ws
+            pathType: Prefix
+            backend:
+              service:
+                name: lunar-shard
+                port:
+                  name: ws
+          - path: /api
+            pathType: Prefix
+            backend:
+              service:
+                name: lunar-shard
+                port:
+                  name: ws
+          - path: /ready
+            pathType: Exact
+            backend:
+              service:
+                name: lunar-shard
+                port:
+                  name: ws
+          - path: /metrics
+            pathType: Exact
+            backend:
+              service:
+                name: lunar-shard
+                port:
+                  name: ws
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: lunar-web
+                port:
+                  name: http

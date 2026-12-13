@@ -1,0 +1,144 @@
+# Authoritative shard: Fastify + ws 20 Hz tick loop over a stateful SQLite
+# WAL volume, with a Litestream sidecar streaming replicas to object storage
+# (Spec 47 §3.3, TASK-PLAY-094d).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: lunar-shard
+  namespace: lunar-frontier
+  labels:
+    app.kubernetes.io/name: lunar-frontier
+    app.kubernetes.io/component: shard
+spec:
+  # RWO SQLite volume: only one shard pod may exist at a time. Recreate keeps
+  # the volume detach/attach deterministic (switch to RollingUpdate only once
+  # the shard moves to Postgres).
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: lunar-frontier
+      app.kubernetes.io/component: shard
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: lunar-frontier
+        app.kubernetes.io/component: shard
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "3030"
+        prometheus.io/path: "/metrics"
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001
+        runAsGroup: 1001
+        fsGroup: 1001
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: lunar-shard
+          image: ghcr.io/jagosan/lunar-frontier-shard:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: ws
+              containerPort: 3030
+              protocol: TCP
+          env:
+            - name: PORT
+              value: "3030"
+            - name: HOST
+              value: "0.0.0.0"
+            - name: DB_PATH
+              value: "/data/lunarfrontier.db"
+            # Feature-flagged 500 m grid AOI interest management (Phase 3).
+            # LunarServer accepts 1/true/on.
+            - name: LUNAR_INTEREST_MANAGEMENT
+              value: "true"
+            - name: LUNAR_SESSION_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: lunar-shard-secrets
+                  key: LUNAR_SESSION_SECRET
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: 3030
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 3030
+            initialDelaySeconds: 15
+            periodSeconds: 20
+            timeoutSeconds: 3
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: 250m
+              memory: 256Mi
+            limits:
+              cpu: "2"
+              memory: 1Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: shard-data
+              mountPath: /data
+        - name: litestream
+          image: litestream/litestream:0.5
+          imagePullPolicy: IfNotPresent
+          args: ["replicate", "-config", "/etc/litestream.yml"]
+          env:
+            - name: LITESTREAM_REPLICA_BUCKET
+              valueFrom:
+                secretKeyRef:
+                  name: lunar-shard-secrets
+                  key: LITESTREAM_REPLICA_BUCKET
+            - name: LITESTREAM_ENDPOINT
+              valueFrom:
+                secretKeyRef:
+                  name: lunar-shard-secrets
+                  key: LITESTREAM_ENDPOINT
+                  optional: true
+            - name: AWS_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: lunar-shard-secrets
+                  key: AWS_ACCESS_KEY_ID
+            - name: AWS_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: lunar-shard-secrets
+                  key: AWS_SECRET_ACCESS_KEY
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: shard-data
+              mountPath: /data
+            - name: litestream-config
+              mountPath: /etc/litestream.yml
+              subPath: litestream.yml
+              readOnly: true
+      volumes:
+        - name: shard-data
+          persistentVolumeClaim:
+            claimName: lunar-shard-data
+        - name: litestream-config
+          configMap:
+            name: lunar-litestream-config

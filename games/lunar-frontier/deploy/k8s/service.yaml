@@ -1,0 +1,37 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: lunar-shard
+  namespace: lunar-frontier
+  labels:
+    app.kubernetes.io/name: lunar-frontier
+    app.kubernetes.io/component: shard
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: lunar-frontier
+    app.kubernetes.io/component: shard
+  ports:
+    - name: ws
+      port: 3030
+      targetPort: ws
+      protocol: TCP
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: lunar-web
+  namespace: lunar-frontier
+  labels:
+    app.kubernetes.io/name: lunar-frontier
+    app.kubernetes.io/component: web
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: lunar-frontier
+    app.kubernetes.io/component: web
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+      protocol: TCP

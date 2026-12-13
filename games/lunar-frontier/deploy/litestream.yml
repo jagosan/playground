@@ -1,0 +1,25 @@
+# Litestream replication config for the Lunar Frontier authoritative shard
+# (Spec 47 §3.3, TASK-PLAY-094d). Mounted read-only into the `litestream`
+# sidecar of the shard pod; credentials/bucket come from env interpolation
+# (see deploy/k8s/secret.example.yaml — never commit real values).
+#
+#   LITESTREAM_REPLICA_BUCKET  target bucket name
+#   LITESTREAM_ENDPOINT        optional S3-compatible endpoint (MinIO/R2/R2-like)
+#   AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY  object-store credentials
+
+replicas:
+  - path: /data/lunarfrontier.db
+
+    s3:
+      endpoint: "${LITESTREAM_ENDPOINT:-}"
+      bucket: "${LITESTREAM_REPLICA_BUCKET}"
+      path: "lunar-frontier/lunarfrontier.db"
+      forcePathStyle: true
+
+    # Continuous WAL streaming with periodic snapshot compaction so restore
+    # time stays bounded even for long-lived shards.
+    snapshot-interval: 5m
+    snapshot-cache-size: 65536
+
+    pause-nodes:
+      - 120s

@@ -1,0 +1,16 @@
+# Docker build context hygiene for `docker build -f deploy/Dockerfile .`
+# run from games/lunar-frontier (Spec 47 §3.3, TASK-PLAY-094d).
+node_modules
+dist
+dist-ssr
+*.db
+*.db-shm
+*.db-wal
+*.log
+.git
+.github
+tests
+scripts
+deploy
+README.md
+index.ts

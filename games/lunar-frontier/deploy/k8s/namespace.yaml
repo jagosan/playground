@@ -1,0 +1,7 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: lunar-frontier
+  labels:
+    app.kubernetes.io/name: lunar-frontier
+    app.kubernetes.io/part-of: playground

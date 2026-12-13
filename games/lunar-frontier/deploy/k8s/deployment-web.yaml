@@ -1,0 +1,99 @@
+# Static web tier: Nginx serving the Vite `dist/` bundle (built with
+# `VITE_WS_URL` empty → same-origin `/ws` handled by the Ingress). The dist/
+# tree ships inside the shard image; extract it once into an image or image
+# registry path of your choice (see README.md), or use the emptyDir + init
+# container variant below commented for reference.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: lunar-web-nginx
+  namespace: lunar-frontier
+  labels:
+    app.kubernetes.io/name: lunar-frontier
+    app.kubernetes.io/component: web
+data:
+  nginx.conf: |
+    server {
+      listen 8080;
+      server_name _;
+      root /usr/share/nginx/html;
+      index index.html;
+
+      gzip on;
+      gzip_types text/html application/javascript text/css application/json
+                 application/manifest+json image/svg+xml;
+
+      # Long-cache content-hashed Vite assets; never cache the entry HTML so a
+      # redeploy is picked up on next load.
+      location /assets/ {
+        add_header Cache-Control "public, max-age=31536000, immutable";
+        try_files $uri =404;
+      }
+      location = /index.html {
+        add_header Cache-Control "no-cache";
+      }
+      location / {
+        try_files $uri $uri/ /index.html;
+      }
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: lunar-web
+  namespace: lunar-frontier
+  labels:
+    app.kubernetes.io/name: lunar-frontier
+    app.kubernetes.io/component: web
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: lunar-frontier
+      app.kubernetes.io/component: web
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: lunar-frontier
+        app.kubernetes.io/component: web
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 101
+        runAsGroup: 101
+      containers:
+        - name: nginx
+          image: nginx:1.27-alpine
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          readinessProbe:
+            httpGet: { path: /index.html, port: 8080 }
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /index.html, port: 8080 }
+            periodSeconds: 20
+          resources:
+            requests: { cpu: 25m, memory: 32Mi }
+            limits: { cpu: 250m, memory: 128Mi }
+          volumeMounts:
+            - name: nginx-conf
+              mountPath: /etc/nginx/conf.d
+              readOnly: true
+            - name: site
+              mountPath: /usr/share/nginx/html
+              readOnly: true
+      volumes:
+        - name: nginx-conf
+          configMap:
+            name: lunar-web-nginx
+        # `site` is populated by your static-asset pipeline: push the Vite
+        # dist/ to an nginx image, a bucket-synced sidecar, or a CSI volume.
+        # For a homelab single-node quickstart, build the web image from the
+        # shard image's baked dist/ (see deploy/README.md §Web image).
+        - name: site
+          emptyDir: {}
+        # - name: site
+        #   persistentVolumeClaim: { claimName: lunar-web-site }

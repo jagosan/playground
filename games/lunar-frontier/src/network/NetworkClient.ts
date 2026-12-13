@@ -577,6 +577,36 @@ export const MAX_WAYPOINT_LABEL_LENGTH = 64;
 /** Default waypoint lifetime requested when the caller does not pick one (s). */
 export const DEFAULT_WAYPOINT_TTL_S = 120;
 
+/**
+ * Pure WebSocket endpoint resolution (Spec 47 §3.3, TASK-PLAY-094d) used by
+ * {@link NetworkClient.detectServerUrl}: explicit env URL > page origin
+ * (same-origin `/ws`, `wss://` on https) > loopback dev default. Exported so
+ * headless smoke suites can exercise the precedence table without a DOM.
+ */
+export function resolveServerUrl(input: {
+  readonly envUrl?: string | undefined;
+  readonly host?: string | undefined;
+  readonly protocol?: string | undefined;
+}): string {
+  if (typeof input.envUrl === 'string' && input.envUrl.length > 0) return input.envUrl;
+  if (typeof input.host === 'string' && input.host.length > 0) {
+    const scheme = input.protocol === 'https:' ? 'wss' : 'ws';
+    return `${scheme}://${input.host}/ws`;
+  }
+  return 'ws://127.0.0.1:3000/ws';
+}
+
+/**
+ * Reads a Vite-injected `import.meta.env` variable. Under Node/tsx the bundle
+ * env object does not exist and this returns `undefined` (the cast is erased
+ * before bundling so Vite still statically replaces `import.meta.env`).
+ */
+function readViteEnv(name: string): string | undefined {
+  const env = (import.meta as unknown as { env?: Record<string, string | undefined> }).env;
+  const value = env?.[name];
+  return typeof value === 'string' && value.length > 0 ? value : undefined;
+}
+
 export interface NetworkClientOptions {
   /** ws(s):// endpoint. Defaults to WS_URL env, then `location.host`, then ws://127.0.0.1:3000/ws. */
   url?: string;
@@ -688,18 +718,26 @@ export class NetworkClient {
   }
 
   /**
-   * Endpoint discovery per spec 13 §6: explicit option > WS_URL env var >
-   * the page's own host (`wss://` on https) > loopback dev default.
+   * Endpoint discovery per spec 13 §6 + spec 47 §3.3: explicit option >
+   * `VITE_WS_URL` (Vite bundle-time env, or process env under Node/tsx) >
+   * web-runtime injected `globalThis.LUNAR_WS_URL` (the container entrypoint
+   * `config.js` drop-in) > `WS_URL` env var > the page's own host
+   * (same-origin `/ws`, `wss://` on https) > loopback dev default.
    */
   static detectServerUrl(): string {
-    const env =
-      typeof process !== 'undefined' && process.env ? process.env['WS_URL'] : undefined;
-    if (typeof env === 'string' && env.length > 0) return env;
-    if (typeof location !== 'undefined' && typeof location.host === 'string' && location.host.length > 0) {
-      const scheme = location.protocol === 'https:' ? 'wss' : 'ws';
-      return `${scheme}://${location.host}/ws`;
-    }
-    return 'ws://127.0.0.1:3000/ws';
+    const nodeEnv =
+      typeof process !== 'undefined' && process.env ? process.env : undefined;
+    const injected = (globalThis as { LUNAR_WS_URL?: unknown }).LUNAR_WS_URL;
+    const candidates: Array<string | undefined> = [
+      nodeEnv?.['VITE_WS_URL'],
+      readViteEnv('VITE_WS_URL'),
+      typeof injected === 'string' ? injected : undefined,
+      nodeEnv?.['WS_URL'],
+    ];
+    const envUrl = candidates.find((c) => typeof c === 'string' && c.length > 0);
+    const host = typeof location !== 'undefined' ? location.host : undefined;
+    const protocol = typeof location !== 'undefined' ? location.protocol : undefined;
+    return resolveServerUrl({ envUrl, host, protocol });
   }
 
   // -- lifecycle ---------------------------------------------------------------

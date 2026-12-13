@@ -1,0 +1,25 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: lunar-litestream-config
+  namespace: lunar-frontier
+  labels:
+    app.kubernetes.io/name: lunar-frontier
+    app.kubernetes.io/component: backup
+data:
+  litestream.yml: |
+    # Litestream replication for the authoritative shard SQLite database
+    # (Spec 47 §3.3). Credentials + bucket via env interpolation; see
+    # secret.example.yaml. Restore with:
+    #   litestream restore -config /etc/litestream.yml -o /data/lunarfrontier.db s3 lunar-frontier/lunarfrontier.db
+    replicas:
+      - path: /data/lunarfrontier.db
+        s3:
+          endpoint: "${LITESTREAM_ENDPOINT:-}"
+          bucket: "${LITESTREAM_REPLICA_BUCKET}"
+          path: "lunar-frontier/lunarfrontier.db"
+          forcePathStyle: true
+        snapshot-interval: 5m
+        snapshot-cache-size: 65536
+        pause-nodes:
+          - 120s
