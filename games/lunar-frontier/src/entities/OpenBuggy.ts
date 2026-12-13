@@ -3079,6 +3079,27 @@ export class OpenBuggy {
     }
   }
 
+  /**
+   * Spec 47 Phase 1: kinematic wheel spin for network puppets — remote peers
+   * never run the local buggy physics, so the replicated ground speed drives
+   * the road-wheel phase directly (`ω = v / r`). Mirrors the quaternion math of
+   * {@link applyWheelSpin} (spin about local X, laid down on the axle) without
+   * touching physics or steering. Returns the new phase (rad) for harnesses.
+   */
+  applyRemoteWheelSpin(speedMps: number, dt: number): number {
+    if (this.wheels.length === 0 || this.disposed) return this.wheelPhase;
+    if (speedMps > 0 && dt > 0) {
+      const angularRate = Math.abs(speedMps) / BUGGY_WHEEL_RADIUS;
+      this.wheelPhase = (this.wheelPhase + angularRate * dt) % (Math.PI * 2);
+    }
+    for (const wheel of this.wheels) {
+      if (wheel.rotationQuaternion === null) wheel.rotationQuaternion = new Quaternion();
+      Quaternion.RotationAxisToRef(AXIS_X, this.wheelPhase, this.scratchSpin);
+      this.scratchSpin.multiplyToRef(LAY_DOWN, wheel.rotationQuaternion);
+    }
+    return this.wheelPhase;
+  }
+
   /** Push headlight on/off, world position and beam aim into the SpotLights. */
   private applyLamps(state: BuggyState): void {
     if (this.lamps.length === 0 || this.scene === null || this.scene.isDisposed) return;

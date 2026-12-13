@@ -108,6 +108,8 @@ import {
   planNPCBotFleet,
   type NPCBotConfig,
 } from '../entities/NPCProspectorBot.ts';
+// Spec 47 Phase 1: network peer puppet rigs (scene registry + lifetime owner).
+import { RemotePeerRig, type RemotePeerRigOptions } from '../entities/RemotePeerRig.ts';
 // Spec 25 §2.4: derelict rival-team outposts (ruins are world furniture,
 // built from the generated snapshot — never invented client-side).
 import { RivalBases, type RivalBasesOptions } from '../infrastructure/RivalBases.ts';
@@ -981,6 +983,8 @@ export class WorldScene {
    * {@link spawnNPCBotFleet}; every entry disposed by `dispose()`).
    */
   private npcBots: NPCProspectorBot[] = [];
+  /** Spec 47 Phase 1: live remote peer puppet rigs, keyed by network id. */
+  private readonly remotePeerRigs = new Map<string, RemotePeerRig>();
   /** Spec 25 §2.4: derelict rival-team outposts (null before build / after dispose). */
   private rivalBases: RivalBases | null = null;
   /** Spec 25 §2.4: accumulated seconds driving beacon/capacitor flicker. */
@@ -1400,6 +1404,9 @@ export class WorldScene {
 
     // Spec 25 §2.3: tear down the autonomous NPC prospector fleet.
     this.disposeNPCBots();
+
+    // Spec 47 Phase 1: tear down every live remote peer puppet rig.
+    this.disposeRemotePeerRigs();
 
     // Spec 25 §2.4: tear down the derelict rival-team outposts.
     if (this.rivalBases !== null) {
@@ -1837,6 +1844,59 @@ export class WorldScene {
       }
     }
     this.npcBots = [];
+  }
+
+  // -- Spec 47 Phase 1: remote peer rigs (network puppets) ---------------------
+
+  /**
+   * Spawn (or fetch) the puppet rig for one network peer. Idempotent by
+   * `options.id`: a second call with an existing id returns the live rig, so
+   * `ClientApp.syncRemoteAvatars` can call it every frame cheaply. The scene
+   * registry owns teardown — `dispose()` takes every rig down with it.
+   */
+  spawnRemotePeerRig(options: RemotePeerRigOptions): RemotePeerRig | null {
+    if (this.disposed || this.scene === null) return null;
+    const existing = this.remotePeerRigs.get(options.id);
+    if (existing !== undefined) return existing;
+    const rig = new RemotePeerRig(options).init(this.scene);
+    this.remotePeerRigs.set(options.id, rig);
+    return rig;
+  }
+
+  /** The live rig for one peer id (undefined when never spawned/gone). */
+  getRemotePeerRig(id: string): RemotePeerRig | undefined {
+    return this.remotePeerRigs.get(id);
+  }
+
+  /** Every live remote peer rig (copy; [] after dispose). */
+  getRemotePeerRigs(): RemotePeerRig[] {
+    if (this.disposed) return [];
+    return [...this.remotePeerRigs.values()];
+  }
+
+  /** Dispose + unregister one peer rig. True when a rig was removed. */
+  removeRemotePeerRig(id: string): boolean {
+    const rig = this.remotePeerRigs.get(id);
+    if (rig === undefined) return false;
+    this.remotePeerRigs.delete(id);
+    try {
+      rig.dispose();
+    } catch {
+      /* already gone */
+    }
+    return true;
+  }
+
+  /** Tear down every remote peer rig (called from `dispose()`; idempotent). */
+  private disposeRemotePeerRigs(): void {
+    for (const rig of this.remotePeerRigs.values()) {
+      try {
+        rig.dispose();
+      } catch {
+        /* already gone */
+      }
+    }
+    this.remotePeerRigs.clear();
   }
 
   // -- Spec 46 Phase 2: procedural claim flags & base entrance banners ----------

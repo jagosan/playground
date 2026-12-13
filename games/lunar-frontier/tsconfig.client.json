@@ -40,6 +40,7 @@
     "src/entities/AstronautSuit.ts",
     "src/garage/BuggyUpgradeSystem.ts",
     "src/entities/OpenBuggy.ts",
+    "src/entities/RemotePeerRig.ts",
     "src/entities/TransportLander.ts",
     "src/entities/NPCProspectorBot.ts",
     "src/infrastructure/RivalBases.ts",

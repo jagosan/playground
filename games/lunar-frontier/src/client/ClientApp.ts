@@ -174,6 +174,8 @@ import type { PurchaseResult } from '../garage/BuggyUpgradeSystem.ts';
 // `SET_HERALDRY` replication lane (server validates, persists, broadcasts).
 import { AvatarCustomizerUI } from '../ui/AvatarCustomizerUI.ts';
 import { sanitizePlayerHeraldry, type PlayerHeraldry } from '../cosmetics/HeraldryCatalog.ts';
+// Spec 47 Phase 1: remote peer puppet rigs (spawn/mode-switch/animation/tag).
+import { RemotePeerRig } from '../entities/RemotePeerRig.ts';
 
 /** Structural document handle the garage terminal builds against. */
 type GarageTerminalDoc = NonNullable<ConstructorParameters<typeof GarageTerminalUI>[0]['document']>;
@@ -960,14 +962,12 @@ export function computeBuggyRumble(t: {
   return null;
 }
 
-/** Live remote puppet: physics is network-driven, meshes follow the render pos. */
-export interface RemoteAvatar {
-  id: string;
-  kind: TravelMode;
-  entity: EvaSuitAvatar | OpenBuggy;
-  /** Last heading applied to the mesh (kept when velocity is ~zero). */
-  heading: number;
-}
+/**
+ * Live remote puppet: physics is network-driven, meshes follow the render pos.
+ * Spec 47 Phase 1: this is now the `RemotePeerRig` (entity + floating callsign
+ * tag + velocity-driven animation, with in-place `suit` ↔ `buggy` rebuilds).
+ */
+export type RemoteAvatar = RemotePeerRig;
 
 /**
  * Spec 19 §2.2/§2.3: the full story of the last successful
@@ -2039,7 +2039,7 @@ export class ClientApp {
     // `nowMs()` is performance.now()-based in browsers — and the resulting
     // negative `since` extrapolates remote avatars to astronomical positions.
     this.network?.update();
-    this.syncRemoteAvatars();
+    this.syncRemoteAvatars(dt);
     this.refreshScanner(timestamp);
     this.pumpVaultProximity();
     this.pumpTopoMap(dt);
@@ -2439,7 +2439,9 @@ export class ClientApp {
     this.touchInput = null;
     this.lastTouchState = null;
 
-    for (const remote of this.remotes.values()) remote.entity.dispose();
+    // Spec 47 Phase 1: rig.dispose() is idempotent and never throws; the
+    // scene registry drops its refs right after (the world disposes next).
+    for (const remote of this.remotes.values()) remote.dispose();
     this.remotes.clear();
 
     if (this.network !== null) {
@@ -5363,55 +5365,51 @@ export class ClientApp {
   // -- remote avatars (ADR-013-2) ----------------------------------------------------------
 
   /**
-   * Materialise / steer remote puppets from `NetworkClient`'s interpolated
-   * render positions. Remote entities are pure kinematic meshes — physics is
-   * server-side; the client never re-simulates them.
+   * Materialise / steer remote peer rigs from `NetworkClient`'s interpolated
+   * render positions (ADR-013-2). Spec 47 Phase 1: each rig owns its puppet
+   * entity, floating callsign tag, and velocity-driven animation channels
+   * (Steelpush stride on suits, wheel spin on buggies); `suit` ↔ `buggy`
+   * switches rebuild the puppet in place. Remote entities are pure kinematic
+   * meshes — physics is server-side; the client never re-simulates them.
    */
-  private syncRemoteAvatars(): void {
+  private syncRemoteAvatars(dt: number): void {
     const net = this.network;
     if (net === null) return;
-    const scene = this.world.getScene();
 
     for (const [id] of net.remotePlayers) {
       const render = net.getRenderPosition(id);
       const remote = net.getRemote(id);
       if (render === null || remote === undefined) continue;
 
-      let puppet = this.remotes.get(id);
-      if (puppet !== undefined && puppet.kind !== remote.mode) {
-        // Peer switched suit ↔ buggy — rebuild its puppet.
-        puppet.entity.dispose();
-        this.remotes.delete(id);
-        puppet = undefined;
-      }
-      if (puppet === undefined) {
-        const namePrefix = `remote-${id.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
-        const entity =
-          remote.mode === 'buggy'
-            ? new OpenBuggy({ namePrefix, headlights: true }).init(scene)
-            : new EvaSuitAvatar({ namePrefix, headlight: false }).init(scene);
-        puppet = { id, kind: remote.mode, entity, heading: 0 };
-        this.remotes.set(id, puppet);
-      }
+      // Idempotent by id: spawns once, then hands back the live rig.
+      const rig = this.world.spawnRemotePeerRig({
+        id,
+        mode: remote.mode,
+        callsign: remote.username,
+        ...(remote.heraldry !== undefined ? { heraldry: remote.heraldry } : {}),
+      });
+      if (rig === null) continue;
+      this.remotes.set(id, rig);
 
-      const root = puppet.entity.getRootNode();
-      if (root === null) continue;
-      const b = worldToBabylon(render);
-      this.scratch.copyFrom(b);
-      root.position.copyFrom(this.scratch);
-
-      const speed = Math.hypot(remote.vx, remote.vy);
-      if (speed > 0.08) puppet.heading = Math.atan2(remote.vy, remote.vx);
-      root.rotation.set(0, Math.PI / 2 + puppet.heading, 0);
-      root.computeWorldMatrix(true);
+      rig.update(dt, {
+        x: render.x,
+        y: render.y,
+        z: render.z,
+        vx: remote.vx,
+        vy: remote.vy,
+        vz: remote.vz,
+        mode: remote.mode,
+        callsign: remote.username,
+        ...(remote.heraldry !== undefined ? { heraldry: remote.heraldry } : {}),
+      });
     }
 
     // Sweep puppets whose peers vanished (covers frames that raced the
     // `player_left` event).
-    for (const [id, puppet] of this.remotes) {
+    for (const [id] of this.remotes) {
       if (!net.remotePlayers.has(id)) {
-        puppet.entity.dispose();
         this.remotes.delete(id);
+        this.world.removeRemotePeerRig(id);
       }
     }
   }
@@ -7297,11 +7295,7 @@ export class ClientApp {
 
     net.on('player_left', (frame) => {
       const id = typeof frame['player_id'] === 'string' ? (frame['player_id'] as string) : '';
-      const puppet = this.remotes.get(id);
-      if (puppet !== undefined) {
-        puppet.entity.dispose();
-        this.remotes.delete(id);
-      }
+      if (this.remotes.delete(id)) this.world.removeRemotePeerRig(id);
     });
 
     net.on('market_sync', (ev: MarketSyncEvent) => {
