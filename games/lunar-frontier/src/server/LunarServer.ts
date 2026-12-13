@@ -10,6 +10,8 @@
  *   MOVE  — update position / velocity / traversal mode ('suit' | 'buggy')
  *   MINE  — extract resources with claim-permission validation
  *   CLAIM — stake a surface or subterranean claim for credits
+ *   SET_HERALDRY — validate, persist and replicate the player's avatar
+ *           heraldry (Spec 46 Phase 3); peers re-skin via `heraldry_updated`
  *   PING  — connectivity probe (answered with PONG)
  *
  * A 20 Hz tick broadcasts per-player *delta* state — only the fields that
@@ -33,6 +35,7 @@ import { WebSocketServer } from 'ws';
 import DatabaseManager, {
   TradeError,
   type ClaimRow,
+  type PlayerHeraldryRow,
   type PlayerRow,
   type RailTrackRow,
   type ResourceRow,
@@ -41,6 +44,11 @@ import {
   MarketEngine,
   MAX_TRADE_AMOUNT,
 } from '../economy/MarketEngine';
+import {
+  createDefaultHeraldry,
+  validatePlayerHeraldry,
+  type PlayerHeraldry,
+} from '../cosmetics/HeraldryCatalog';
 
 // ---------------------------------------------------------------------------
 // Domain types
@@ -63,6 +71,13 @@ export interface PlayerSimState {
   vz: number;
   mode: TravelMode;
   credits: number;
+  /**
+   * Spec 46 Phase 3: authoritative suit/buggy/flag heraldry. Replicated in
+   * `welcome`, the `player_joined` fan-out, and the 20 Hz delta tick (the
+   * object reference changes only when `SET_HERALDRY` lands, so unchanged
+   * heraldry stays delta-suppressed).
+   */
+  heraldry: PlayerHeraldry;
 }
 
 export interface LunarServerOptions {
@@ -202,6 +217,46 @@ function tradeErrorCode(err: unknown): string {
     }
   }
   return 'trade_failed';
+}
+
+// ---------------------------------------------------------------------------
+// Heraldry persistence mapping (Spec 46 Phase 3)
+// ---------------------------------------------------------------------------
+
+/** Serialises the custom heraldry parts (callsign + hex overrides) to `custom_json`. */
+function serializeHeraldryCustom(heraldry: PlayerHeraldry): string {
+  const custom: Record<string, string> = { callsignTag: heraldry.callsignTag };
+  if (heraldry.customPrimaryHex !== undefined) {
+    custom['customPrimaryHex'] = heraldry.customPrimaryHex;
+  }
+  if (heraldry.customSecondaryHex !== undefined) {
+    custom['customSecondaryHex'] = heraldry.customSecondaryHex;
+  }
+  if (heraldry.customVisorHex !== undefined) {
+    custom['customVisorHex'] = heraldry.customVisorHex;
+  }
+  return JSON.stringify(custom);
+}
+
+/**
+ * Hydrates a persisted `player_heraldry` row back into a valid
+ * `PlayerHeraldry`. A corrupt or partial `custom_json` blob can never wedge a
+ * JOIN: catalog validation sanitises whatever survives down to safe defaults.
+ */
+function hydrateHeraldryRow(row: PlayerHeraldryRow): PlayerHeraldry {
+  const candidate: Record<string, unknown> = {
+    paletteId: row.palette_id,
+    logoId: row.logo_id,
+  };
+  if (typeof row.custom_json === 'string' && row.custom_json.length > 0) {
+    try {
+      const parsed: unknown = JSON.parse(row.custom_json);
+      if (isRecord(parsed)) Object.assign(candidate, parsed);
+    } catch {
+      /* corrupt blob → sanitized fallback via validation below */
+    }
+  }
+  return validatePlayerHeraldry(candidate).normalized;
 }
 
 // ---------------------------------------------------------------------------
@@ -491,6 +546,9 @@ export class LunarServer {
         case 'CLAIM':
           await this.handleClaim(ws, payload);
           break;
+        case 'SET_HERALDRY':
+          await this.handleSetHeraldry(ws, payload);
+          break;
         case 'TRADE':
           await this.handleTrade(ws, payload);
           break;
@@ -577,6 +635,31 @@ export class LunarServer {
     this.clients.set(player.id, ws);
     this.playerBySocket.set(ws, player.id);
 
+    // Spec 46 Phase 3: heraldry identity. A persisted row wins (suit identity
+    // survives sessions); a first-time player gets an Among-Us-style drop-in
+    // palette that avoids collisions with the palettes active on this shard
+    // (deterministic hash fallback past 16 peers). The auto-assignment is
+    // persisted immediately so the identity sticks across re-JOINs.
+    const savedHeraldry = await this.db.getPlayerHeraldry(player.id);
+    let heraldry: PlayerHeraldry;
+    if (savedHeraldry !== undefined) {
+      heraldry = hydrateHeraldryRow(savedHeraldry);
+    } else {
+      const activePalettes: string[] = [];
+      for (const peer of this.states.values()) {
+        if (peer.playerId !== player.id) activePalettes.push(peer.heraldry.paletteId);
+      }
+      heraldry = createDefaultHeraldry(activePalettes, player.id, player.username);
+      await this.db
+        .setPlayerHeraldry({
+          player_id: player.id,
+          palette_id: heraldry.paletteId,
+          logo_id: heraldry.logoId,
+          custom_json: serializeHeraldryCustom(heraldry),
+        })
+        .catch(() => undefined); // a cosmetic row must never wedge the JOIN
+    }
+
     const state: PlayerSimState = {
       playerId: player.id,
       username: player.username,
@@ -588,6 +671,7 @@ export class LunarServer {
       vz: 0,
       mode: 'suit',
       credits: player.credits,
+      heraldry,
     };
     this.states.set(player.id, state);
     this.lastSent.delete(player.id); // force a full snapshot on the first tick
@@ -611,6 +695,8 @@ export class LunarServer {
         credits: player.credits,
       },
       state: { ...state },
+      // Spec 46 Phase 3: the client skins its own suit/buggy from this.
+      heraldry,
       resources:
         resources ?? {
           player_id: player.id,
@@ -830,6 +916,51 @@ export class LunarServer {
     state.credits = debited;
     this.send(ws, { type: 'claim_result', ok: true, claim, credits: debited });
     this.broadcast({ type: 'claim_staked', claim }, playerId);
+  }
+
+  // -- SET_HERALDRY -------------------------------------------------------------
+
+  /**
+   * Spec 46 Phase 3: live heraldry update.
+   *
+   * Accepts `{ heraldry: PlayerHeraldry }` or the heraldry fields inline. The
+   * payload is validated against `HeraldryCatalog` (unknown palette/logo ids
+   * and malformed hex/callsign values are rejected with `bad_heraldry`),
+   * persisted to `player_heraldry`, and broadcast as `heraldry_updated` so
+   * every connected client re-skins the player's suit, buggy and flags live
+   * without reconnecting. The next 20 Hz delta tick also carries the new
+   * heraldry object for late consumers and rejoining peers.
+   */
+  private async handleSetHeraldry(ws: WebSocket, payload: Record<string, unknown>): Promise<void> {
+    const playerId = this.requirePlayerId(ws);
+    if (playerId === null) return;
+    const state = this.states.get(playerId);
+    if (state === undefined) return;
+
+    const candidate = isRecord(payload.heraldry) ? payload.heraldry : payload;
+    const validation = validatePlayerHeraldry(candidate);
+    if (!validation.valid) {
+      this.sendError(ws, 'bad_heraldry', validation.errors.join('; '));
+      return;
+    }
+    const heraldry = validation.normalized;
+
+    try {
+      await this.db.setPlayerHeraldry({
+        player_id: playerId,
+        palette_id: heraldry.paletteId,
+        logo_id: heraldry.logoId,
+        custom_json: serializeHeraldryCustom(heraldry),
+      });
+    } catch (err) {
+      this.sendError(ws, 'heraldry_failed', (err as Error).message);
+      return;
+    }
+
+    // A fresh object reference makes the delta tick emit exactly one
+    // `heraldry` change for this player, then suppress it again.
+    state.heraldry = heraldry;
+    this.broadcast({ type: 'heraldry_updated', player_id: playerId, heraldry });
   }
 
   // -- TRADE ------------------------------------------------------------------------
@@ -1118,6 +1249,9 @@ export class LunarServer {
       vz: state.vz,
       mode: state.mode,
       credits: state.credits,
+      // Reference-compared in the delta loop: only a `SET_HERALDRY` (which
+      // swaps the object) makes this field appear in a tick frame.
+      heraldry: state.heraldry,
     };
   }
 

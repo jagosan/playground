@@ -7,14 +7,15 @@
  *     graceful `disconnect()`, and a PING/PONG heartbeat that measures
  *     round-trip latency (last / average / jitter).
  *  2. Outbound protocol — `join`, `sendMove`, `stakeClaim`, `mine`, `trade`,
- *     `layRail` (+ `marketQuery`, `ping`) emitting JSON frames shaped exactly
- *     like `src/server/LunarServer.ts` expects. Frames sent while the socket
- *     is still opening are buffered and flushed on `open`.
+ *     `layRail`, `setHeraldry` (+ `marketQuery`, `ping`) emitting JSON frames
+ *     shaped exactly like `src/server/LunarServer.ts` expects. Frames sent
+ *     while the socket is still opening are buffered and flushed on `open`.
  *  3. Inbound typed event dispatcher — `welcome`, `world_delta`,
- *     `market_sync`, `trade_confirmed`, `claim_staked`, `rail_placed` and
- *     `error`, plus supporting `hello`, `pong`, `player_joined`,
- *     `player_left`, `mine_result`, `claim_result`, `rail_laid`, `connected`,
- *     `reconnecting`, `disconnected` and a raw `message` passthrough.
+ *     `heraldry_updated`, `market_sync`, `trade_confirmed`, `claim_staked`,
+ *     `rail_placed` and `error`, plus supporting `hello`, `pong`,
+ *     `player_joined`, `player_left`, `mine_result`, `claim_result`,
+ *     `rail_laid`, `connected`, `reconnecting`, `disconnected` and a raw
+ *     `message` passthrough.
  *  4. Remote entity tracking (ADR-013-2) — every peer lives in
  *     `remotePlayers`. The server's 20 Hz delta frames set interpolation
  *     targets; `update()` (call once per 60 fps render frame) lerps toward
@@ -36,6 +37,8 @@
 // ---------------------------------------------------------------------------
 // Public domain types
 // ---------------------------------------------------------------------------
+
+import { sanitizePlayerHeraldry, type PlayerHeraldry } from '../cosmetics/HeraldryCatalog';
 
 export type TravelMode = 'suit' | 'buggy';
 /** Client-side spelling of the server's resource-ledger columns. */
@@ -75,6 +78,8 @@ export interface RemotePlayerState {
   vz?: number;
   mode?: TravelMode;
   credits?: number;
+  /** Spec 46 Phase 3: suit/buggy/flag heraldry, present when it changed. */
+  heraldry?: PlayerHeraldry;
 }
 
 /**
@@ -88,6 +93,12 @@ export interface RemotePlayer {
   faction?: string;
   mode: TravelMode;
   credits?: number;
+  /**
+   * Spec 46 Phase 3: latest authoritative heraldry for this peer (suit,
+   * buggy and flag skinning source). `undefined` until the server reports it
+   * via `welcome`/`player_joined`/`world_delta`/`heraldry_updated`.
+   */
+  heraldry?: PlayerHeraldry;
 
   // Authoritative target (last snapshot the server told us).
   x: number;
@@ -131,12 +142,20 @@ export interface PlayerIdentity {
 export interface WelcomeEvent {
   player: PlayerIdentity;
   state: Record<string, unknown>;
+  /** Spec 46 Phase 3: the local player's persisted/auto-assigned heraldry. */
+  heraldry: PlayerHeraldry | null;
   resources: Record<string, unknown>;
   inventory: Record<string, number>;
   world: { claims: unknown[]; infrastructure: unknown[]; rail_tracks: unknown[] };
   ownClaims: unknown[];
   market: Record<string, unknown> | null;
   uptime: number;
+}
+
+/** Spec 46 Phase 3: a player's heraldry changed on the server (live re-skin). */
+export interface HeraldryUpdatedEvent {
+  playerId: string;
+  heraldry: PlayerHeraldry;
 }
 
 export interface WorldDeltaEvent {
@@ -211,6 +230,7 @@ export interface ClientEventMap {
   disconnected: ConnectionEvent;
   welcome: WelcomeEvent;
   world_delta: WorldDeltaEvent;
+  heraldry_updated: HeraldryUpdatedEvent;
   market_sync: MarketSyncEvent;
   trade_confirmed: TradeConfirmedEvent;
   claim_staked: ClaimStakedEvent;
@@ -351,6 +371,16 @@ function resourceFromVeinId(veinId: string): MiningResource | undefined {
   return MINING_RESOURCES.find((r) => r === candidate);
 }
 
+/**
+ * Spec 46 Phase 3: sanitises a wire-space heraldry payload into a guaranteed
+ * valid `PlayerHeraldry`, or `null` when the frame carries no object at all
+ * (malformed sub-fields degrade to catalog defaults, never a throw).
+ */
+function parseHeraldryFrame(value: unknown): PlayerHeraldry | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
+  return sanitizePlayerHeraldry(value);
+}
+
 // ---------------------------------------------------------------------------
 // Options
 // ---------------------------------------------------------------------------
@@ -456,6 +486,8 @@ export class NetworkClient {
   private worldClaims: unknown[] = [];
   private worldRails: unknown[] = [];
   private worldTick = 0;
+  /** Spec 46 Phase 3: local player's current heraldry (null before welcome). */
+  private localHeraldryState: PlayerHeraldry | null = null;
 
   private readonly handlers = new Map<string, Set<(payload: never) => void>>();
   private readonly history: HistoryEntry[] = [];
@@ -849,6 +881,19 @@ export class NetworkClient {
     this.sendFrame({ type: 'LAY_RAIL', payload: { p0: a, p1: b } });
   }
 
+  /**
+   * Spec 46 Phase 3: request a live heraldry change (suit / buggy / flags).
+   * The server validates the payload against `HeraldryCatalog`, persists it
+   * to SQLite, and broadcasts `heraldry_updated` to every shard client —
+   * including this one — so all peers re-skin without reconnecting.
+   */
+  setHeraldry(heraldry: PlayerHeraldry): void {
+    if (heraldry === null || typeof heraldry !== 'object') {
+      throw new TypeError('NetworkClient.setHeraldry: heraldry object required');
+    }
+    this.sendFrame({ type: 'SET_HERALDRY', payload: { heraldry } });
+  }
+
   /** Ask the server to push a fresh `market_sync` right now. */
   marketQuery(): void {
     this.sendFrame({ type: 'MARKET_QUERY', payload: {} });
@@ -969,6 +1014,22 @@ export class NetworkClient {
       case 'rail_laid':
         this.dispatchLocal('rail_laid', asRecord(frame));
         break;
+      case 'heraldry_updated': {
+        // Spec 46 Phase 3: live re-skin fan-out. Sanitised through the
+        // catalog so a malformed frame degrades to defaults, never a throw.
+        const rec = asRecord(frame);
+        const playerId = typeof rec['player_id'] === 'string' ? (rec['player_id'] as string) : '';
+        const heraldry = sanitizePlayerHeraldry(rec['heraldry']);
+        if (playerId.length > 0) {
+          if (playerId === this.playerId) {
+            this.localHeraldryState = heraldry;
+          } else if (this.remotePlayers.has(playerId)) {
+            this.applyDeltaToRemote(playerId, { heraldry }, this.clock());
+          }
+        }
+        this.dispatchLocal('heraldry_updated', { playerId, heraldry });
+        break;
+      }
       case 'player_joined': {
         const rec = asRecord(frame);
         const id = typeof rec['player_id'] === 'string' ? (rec['player_id'] as string) : '';
@@ -1017,6 +1078,11 @@ export class NetworkClient {
     };
     this.identity = identity;
 
+    // Spec 46 Phase 3: the server ships the player's persisted (or freshly
+    // auto-assigned) heraldry with the welcome frame — skin the local suit
+    // from it before the first render frame.
+    this.localHeraldryState = parseHeraldryFrame(frame['heraldry']);
+
     const inv = asRecord(frame['inventory']);
     this.inventory = inv as Record<string, number>;
     this.latestMarket = frame['market'] !== undefined ? asRecord(frame['market']) : null;
@@ -1028,6 +1094,7 @@ export class NetworkClient {
     return {
       player: identity,
       state: asRecord(frame['state']),
+      heraldry: this.localHeraldryState,
       resources: asRecord(frame['resources']),
       inventory: this.inventory,
       world: {
@@ -1060,6 +1127,9 @@ export class NetworkClient {
           if (n !== null) delta[key] = n;
         }
         if (rec['mode'] === 'suit' || rec['mode'] === 'buggy') delta.mode = rec['mode'];
+        // Spec 46 Phase 3: heraldry rides the delta only when it changed.
+        const heraldry = parseHeraldryFrame(rec['heraldry']);
+        if (heraldry !== null) delta.heraldry = heraldry;
         players[id] = delta;
         this.applyDeltaToRemote(id, delta, now);
       }
@@ -1179,6 +1249,7 @@ export class NetworkClient {
         username: delta.username ?? '',
         mode: delta.mode ?? 'suit',
         credits: delta.credits,
+        heraldry: delta.heraldry,
         x, y, z,
         vx: clampFinite(delta.vx ?? 0, 0),
         vy: clampFinite(delta.vy ?? 0, 0),
@@ -1202,6 +1273,7 @@ export class NetworkClient {
     if (delta.username !== undefined) p.username = delta.username;
     if (delta.mode !== undefined) p.mode = delta.mode;
     if (delta.credits !== undefined) p.credits = delta.credits;
+    if (delta.heraldry !== undefined) p.heraldry = delta.heraldry;
     if (delta.x !== undefined) p.x = clampFinite(delta.x, p.x);
     if (delta.y !== undefined) p.y = clampFinite(delta.y, p.y);
     if (delta.z !== undefined) p.z = clampFinite(delta.z, p.z);
@@ -1296,6 +1368,15 @@ export class NetworkClient {
 
   get credits(): number {
     return this.identity?.credits ?? 0;
+  }
+
+  /**
+   * Spec 46 Phase 3: the local player's current heraldry — hydrated from
+   * `welcome`, kept current by `heraldry_updated`. `null` before the first
+   * welcome frame lands.
+   */
+  get localHeraldry(): PlayerHeraldry | null {
+    return this.localHeraldryState;
   }
 
   get inventoryView(): Record<string, number> {

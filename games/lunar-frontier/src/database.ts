@@ -121,6 +121,30 @@ export interface RailTrackRow {
 
 export type RailTrackUpdate = Partial<Omit<RailTrackRow, 'id' | 'built_by'>>;
 
+/**
+ * Spec 46 Phase 3: persisted avatar heraldry for one player (palette + crest
+ * identity). `custom_json` carries the optional custom hex overrides and the
+ * callsign stencil as a JSON object (e.g.
+ * `{"callsignTag":"JAG","customPrimaryHex":"#FF00AA"}`), or null.
+ */
+export interface PlayerHeraldryRow {
+  player_id: string;
+  palette_id: string;
+  logo_id: string;
+  custom_json: string | null;
+  updated_at: number;
+}
+
+/** Input for {@link DatabaseManager.setPlayerHeraldry} (upsert by player_id). */
+export interface PlayerHeraldryUpsert {
+  player_id: string;
+  palette_id: string;
+  logo_id: string;
+  custom_json?: string | null;
+  /** Epoch millis; defaults to `Date.now()` at write time. */
+  updated_at?: number;
+}
+
 /** Why `recordTrade` refused a commit. */
 export type TradeErrorCode =
   | 'bad_trade'
@@ -226,6 +250,7 @@ const COLUMNS: Record<string, readonly string[]> = {
   inventory: ['player_id', 'commodity', 'units', 'updated_at'],
   market_reserves: ['commodity', 'baseline_reserve', 'reserve', 'updated_at'],
   rail_tracks: ['id', 'built_by', 'x0', 'y0', 'z0', 'x1', 'y1', 'z1', 'length', 'gauge', 'status', 'built_at'],
+  player_heraldry: ['player_id', 'palette_id', 'logo_id', 'custom_json', 'updated_at'],
 };
 
 /** SQLite comparison operators whitelisted for generic queries. */
@@ -413,6 +438,16 @@ export class DatabaseManager {
           gauge REAL,
           status TEXT,
           built_at TEXT
+        );
+
+        /* Spec 46 Phase 3 — per-player avatar heraldry (palette + crest
+           identity, custom hex overrides, callsign stencil). */
+        CREATE TABLE IF NOT EXISTS player_heraldry (
+          player_id TEXT PRIMARY KEY,
+          palette_id TEXT NOT NULL,
+          logo_id TEXT NOT NULL,
+          custom_json TEXT,
+          updated_at INTEGER
         );
       `);
 
@@ -641,10 +676,54 @@ export class DatabaseManager {
       await this.run('DELETE FROM resources WHERE player_id = ?', [id]);
       await this.run('DELETE FROM inventory WHERE player_id = ?', [id]);
       await this.run('DELETE FROM rail_tracks WHERE built_by = ?', [id]);
+      await this.run('DELETE FROM player_heraldry WHERE player_id = ?', [id]);
       await this.run('DELETE FROM transactions WHERE buyer_id = ? OR seller_id = ?', [id, id]);
       const { changes } = await this.run('DELETE FROM players WHERE id = ?', [id]);
       return changes;
     });
+  }
+
+  // -- player heraldry (Spec 46 Phase 3) --------------------------------------
+
+  /**
+   * Upserts one player's avatar heraldry. `custom_json` is stored verbatim
+   * (the server layer owns catalog validation and JSON serialisation); this
+   * method is pure persistence so client and server shards never drift.
+   */
+  async setPlayerHeraldry(input: PlayerHeraldryUpsert): Promise<PlayerHeraldryRow> {
+    const row: PlayerHeraldryRow = {
+      player_id: input.player_id,
+      palette_id: input.palette_id,
+      logo_id: input.logo_id,
+      custom_json: input.custom_json ?? null,
+      updated_at: input.updated_at ?? Date.now(),
+    };
+    await this.run(
+      `INSERT INTO player_heraldry (player_id, palette_id, logo_id, custom_json, updated_at)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(player_id) DO UPDATE SET
+         palette_id = excluded.palette_id,
+         logo_id = excluded.logo_id,
+         custom_json = excluded.custom_json,
+         updated_at = excluded.updated_at`,
+      [row.player_id, row.palette_id, row.logo_id, row.custom_json, row.updated_at],
+    );
+    return row;
+  }
+
+  /** The player's persisted heraldry row, or `undefined` when never set. */
+  getPlayerHeraldry(playerId: string): Promise<PlayerHeraldryRow | undefined> {
+    return this.get<PlayerHeraldryRow>(
+      'SELECT * FROM player_heraldry WHERE player_id = ?',
+      [playerId],
+    );
+  }
+
+  /** Every persisted heraldry row, most recently updated first. */
+  listPlayerHeraldries(): Promise<PlayerHeraldryRow[]> {
+    return this.all<PlayerHeraldryRow>(
+      'SELECT * FROM player_heraldry ORDER BY updated_at DESC',
+    );
   }
 
   // -- factions ---------------------------------------------------------------
