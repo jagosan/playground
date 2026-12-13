@@ -121,6 +121,7 @@ import NetworkClient, {
   type ClaimStakedEvent,
   type ClientErrorEvent,
   type ConnectionEvent,
+  type HeraldryUpdatedEvent,
   type MarketSyncEvent,
   type MiningResource,
   type TradeConfirmedEvent,
@@ -167,9 +168,20 @@ import { TactileHaptics } from '../audio/TactileHaptics.ts';
 import { GarageTerminalUI } from '../ui/GarageTerminalUI.ts';
 import { BuggyUpgradeSystem } from '../garage/BuggyUpgradeSystem.ts';
 import type { PurchaseResult } from '../garage/BuggyUpgradeSystem.ts';
+// Spec 46 Phase 4: avatar customizer modal — 16-color palette grid,
+// category-filtered heraldry crests, callsign stencil, and live 3D preview
+// on the local EVA suit + open buggy. Apply commits through the Phase 3
+// `SET_HERALDRY` replication lane (server validates, persists, broadcasts).
+import { AvatarCustomizerUI } from '../ui/AvatarCustomizerUI.ts';
+import { sanitizePlayerHeraldry, type PlayerHeraldry } from '../cosmetics/HeraldryCatalog.ts';
 
 /** Structural document handle the garage terminal builds against. */
 type GarageTerminalDoc = NonNullable<ConstructorParameters<typeof GarageTerminalUI>[0]['document']>;
+
+/** Structural document handle the avatar customizer builds against. */
+type AvatarCustomizerDoc = NonNullable<
+  ConstructorParameters<typeof AvatarCustomizerUI>[0]['document']
+>;
 
 // ---------------------------------------------------------------------------
 // Tunables
@@ -596,6 +608,9 @@ export const ACTION_KEYS: Readonly<Record<string, string>> = {
   KeyB: 'base',
   // Spec 37 Phase 4: `[G]` raises/lowers the holographic garage terminal.
   KeyG: 'garage',
+  // Spec 46 Phase 4: `[P]` raises/lowers the avatar customizer (palette,
+  // crest heraldry, callsign stencil) with live suit/buggy preview.
+  KeyP: 'customizer',
   // Spec 17 Phase 4: environment toggle — Earth Proving Grounds ⇄ Lunar.
   KeyR: 'track',
   // Spec 18 §6.2: comms log toggle — hide/re-open the last transmission.
@@ -1324,6 +1339,13 @@ export class ClientApp {
   private buggyUpgrades: BuggyUpgradeSystem | null = null;
   private garageTerminal: GarageTerminalUI | null = null;
   private garageCreditBalance: number | null = null;
+  // Spec 46 Phase 4: avatar customizer layer. The modal edits a draft
+  // `PlayerHeraldry`; every selection change previews live on the local suit
+  // and buggy, Apply commits through `network.setHeraldry` (server validates,
+  // persists, broadcasts `heraldry_updated`), and dismiss rolls uncommitted
+  // previews back. `localHeraldry` mirrors welcome / broadcast state.
+  private customizer: AvatarCustomizerUI | null = null;
+  private localHeraldry: PlayerHeraldry | null = null;
 
   private mode: TravelMode = 'suit';
   /** EVA camera mode to restore when dismounting the buggy. */
@@ -1813,6 +1835,25 @@ export class ClientApp {
           onClose: () => this.hudFeedback('garage terminal closed — drive safe', 'info'),
         });
       }
+    }
+
+    // Spec 46 Phase 4: avatar customizer modal (palette / crest / callsign)
+    // with live preview on the local EVA suit + open buggy. Built beside the
+    // garage terminal; Apply funnels through the Phase 3 SET_HERALDRY lane.
+    const customizerDoc = (globalThis as unknown as { document?: Document }).document;
+    if (customizerDoc !== undefined && customizerDoc !== null) {
+      this.customizer = new AvatarCustomizerUI({
+        document: customizerDoc as unknown as AvatarCustomizerDoc,
+        getHeraldry: () => this.localHeraldry,
+        onPreviewChange: (heraldry) => this.previewLocalHeraldry(heraldry),
+        onApply: (heraldry) => this.commitLocalHeraldry(heraldry),
+        onClose: () => {
+          // Dismiss after previewing: roll the entities back to the
+          // authoritative heraldry — a no-op when Apply already synced.
+          this.restoreLocalHeraldryPreview();
+          this.hudFeedback('customizer closed — livery kept', 'info');
+        },
+      });
     }
 
     // Spec 18 §5/§7 — narrative quest layer. The tutorial quest ships with
@@ -2469,6 +2510,9 @@ export class ClientApp {
     this.garageTerminal?.dispose();
     this.garageTerminal = null;
     this.buggyUpgrades = null;
+    // Spec 46 Phase 4: avatar customizer modal tears down beside the garage.
+    this.customizer?.dispose();
+    this.customizer = null;
     this.hud?.dispose();
     this.hud = null;
   }
@@ -2913,6 +2957,14 @@ export class ClientApp {
       return garageTerm.handleKey(code, phase);
     }
 
+    // Spec 46 Phase 4: while the avatar customizer owns the screen it routes
+    // every key (section cycling, palette/crest navigation, apply, dismiss) —
+    // world inputs stay parked exactly like the garage terminal convention.
+    const customizer = this.customizer;
+    if (customizer !== null && customizer.isOpen()) {
+      return customizer.handleKey(code, phase);
+    }
+
     const tradeOpen = this.hud?.isTradeDialogOpen() ?? false;
 
     if (code === 'Escape') {
@@ -3041,7 +3093,8 @@ export class ClientApp {
     if (
       pad === null ||
       (this.hud?.isTradeDialogOpen() ?? false) ||
-      (this.garageTerminal?.isOpen() ?? false)
+      (this.garageTerminal?.isOpen() ?? false) ||
+      (this.customizer?.isOpen() ?? false)
     ) {
       // Pad asleep (or absent): no driver demand, no haptic cue, no reverse.
       this.lastThrottleDemand = 0;
@@ -3302,7 +3355,9 @@ export class ClientApp {
     if (taps.length > 0) {
       this.inputSource = 'touch';
       const tradeOpen =
-        (this.hud?.isTradeDialogOpen() ?? false) || (this.garageTerminal?.isOpen() ?? false);
+        (this.hud?.isTradeDialogOpen() ?? false) ||
+        (this.garageTerminal?.isOpen() ?? false) ||
+        (this.customizer?.isOpen() ?? false);
       for (const tap of taps) {
         this.dispatchTouchAction(tap, tradeOpen);
       }
@@ -3702,6 +3757,18 @@ export class ClientApp {
         this.hudViewHoldFired = false;
         return;
       }
+      // Spec 46 Phase 4: the avatar customizer follows the same modal
+      // convention — LB/RB cycle sections, D-Pad moves the palette/crest
+      // selection, (A) applies, (B) cancels — with self-contained rising
+      // edges inside the UI.
+      const customizer = this.customizer;
+      if (customizer !== null && customizer.isOpen()) {
+        if (customizer.pumpGamepad(now, timestamp)) this.inputSource = 'gamepad';
+        this.hudTogglePrevButtons = [];
+        this.hudViewHoldMs = 0;
+        this.hudViewHoldFired = false;
+        return;
+      }
       // Spec 30 §2.3.2 — HUD visibility-toggle lanes (double-tap R3, long-
       // press View/Back). Runs BEFORE the map branch so a held View answers
       // regardless of overlay state, but parks while the trade terminal owns
@@ -3929,12 +3996,16 @@ export class ClientApp {
       case 'garage':
         this.toggleGarageTerminal();
         break;
+      case 'customizer':
+        this.toggleCustomizer();
+        break;
       case 'base':
         this.toggleBaseOverview();
         break;
       case 'close-ui':
         this.hud?.hideTradeDialog();
         this.hud?.hideBaseOverview();
+        this.customizer?.hide();
         break;
       default:
         break;
@@ -4020,6 +4091,98 @@ export class ClientApp {
   /** Mounted garage terminal (harness readback), null headless / after dispose. */
   getGarageTerminal(): GarageTerminalUI | null {
     return this.garageTerminal;
+  }
+
+  // -- Spec 46 Phase 4: avatar customizer ------------------------------------------------
+
+  /** Avatar customizer visibility (harness readback). */
+  isCustomizerOpen(): boolean {
+    return this.customizer?.isOpen() ?? false;
+  }
+
+  /**
+   * `[P]` / UI trigger — raise or lower the avatar customizer. Opening parks
+   * the world and dismisses competing overlays (garage terminal, trade
+   * dialog, topo map) so exactly one modal owns the screen. Returns the new
+   * visibility, or `null` with no display surface.
+   */
+  toggleCustomizer(): boolean | null {
+    if (this.disposed) return null;
+    const ui = this.customizer;
+    if (ui === null) {
+      this.hudFeedback('avatar customizer unavailable — no display surface', 'error');
+      return null;
+    }
+    if (ui.isOpen()) {
+      ui.hide();
+      return false;
+    }
+    this.pressed.clear();
+    const hud = this.hud;
+    if (hud !== null && hud.isTradeDialogOpen()) hud.hideTradeDialog();
+    if (hud !== null && hud.isMapVisible()) hud.hideMap();
+    const term = this.garageTerminal;
+    if (term !== null && term.isOpen()) term.hide();
+    ui.show();
+    this.hudFeedback(
+      'AVATAR CUSTOMIZER · TAB section · ↑↓←→ select · ENTER apply · ESC cancel',
+      'info',
+    );
+    return true;
+  }
+
+  /** Mounted avatar customizer (harness readback), null headless / after dispose. */
+  getAvatarCustomizer(): AvatarCustomizerUI | null {
+    return this.customizer;
+  }
+
+  /** Local player's authoritative heraldry (welcome / broadcast / Apply), or null. */
+  getLocalHeraldry(): PlayerHeraldry | null {
+    return this.localHeraldry !== null ? { ...this.localHeraldry } : null;
+  }
+
+  /**
+   * Spec 46 Phase 4: live-preview hook — re-skin the local EVA suit + open
+   * buggy with an uncommitted draft (every customizer selection change
+   * funnels here; nothing is persisted until Apply).
+   */
+  private previewLocalHeraldry(heraldry: PlayerHeraldry): void {
+    if (this.disposed) return;
+    this.suit?.applyHeraldry(heraldry);
+    this.buggy?.applyHeraldry(heraldry);
+  }
+
+  /** Roll the entities back to the authoritative heraldry (customizer dismiss). */
+  private restoreLocalHeraldryPreview(): void {
+    if (this.disposed) return;
+    const heraldry = this.localHeraldry;
+    if (heraldry === null) return; // stock skin — nothing was ever applied
+    this.suit?.applyHeraldry(heraldry);
+    this.buggy?.applyHeraldry(heraldry);
+  }
+
+  /**
+   * Spec 46 Phase 4: commit hook — Apply pushes the draft through
+   * `network.setHeraldry` (server validates against the catalog, persists to
+   * SQLite, and broadcasts `heraldry_updated` to the shard) and re-skins the
+   * local entities immediately so the preview never flickers on the
+   * broadcast round-trip.
+   */
+  private commitLocalHeraldry(heraldry: PlayerHeraldry): void {
+    if (this.disposed) return;
+    this.localHeraldry = sanitizePlayerHeraldry(heraldry);
+    this.previewLocalHeraldry(this.localHeraldry);
+    const net = this.network;
+    if (net !== null) {
+      try {
+        net.setHeraldry(this.localHeraldry);
+        this.hudFeedback('heraldry synced to the shard', 'success');
+      } catch {
+        this.hudFeedback('heraldry sync failed — kept locally', 'error');
+      }
+    } else {
+      this.hudFeedback('offline — heraldry kept for this session', 'info');
+    }
   }
 
   /**
@@ -7128,6 +7291,9 @@ export class ClientApp {
 
     net.on('welcome', (ev: WelcomeEvent) => this.onWelcome(ev));
     net.on('world_delta', (ev: WorldDeltaEvent) => this.onWorldDelta(ev));
+    // Spec 46 Phase 4: live re-skin fan-out — the server echoes our own
+    // SET_HERALDRY (and shard peer changes) through this lane.
+    net.on('heraldry_updated', (ev: HeraldryUpdatedEvent) => this.onHeraldryUpdated(ev));
 
     net.on('player_left', (frame) => {
       const id = typeof frame['player_id'] === 'string' ? (frame['player_id'] as string) : '';
@@ -7212,6 +7378,12 @@ export class ClientApp {
     this.hud?.setUsername(ev.player.username, ev.player.faction);
     this.hud?.setCredits(ev.player.credits);
     this.garageCreditBalance = ev.player.credits;
+    // Spec 46 Phase 4: hydrate the local heraldry from the server (auto-
+    // assigned on first JOIN, persisted thereafter) and re-skin suit + buggy.
+    if (ev.heraldry !== null && ev.heraldry !== undefined) {
+      this.localHeraldry = sanitizePlayerHeraldry(ev.heraldry);
+      this.previewLocalHeraldry(this.localHeraldry);
+    }
     this.syncLocalInventory(ev.inventory);
     this.hud?.updateInventory(ev.inventory);
     const market = ev.market as
@@ -7240,6 +7412,21 @@ export class ClientApp {
   private onWorldDelta(_ev: WorldDeltaEvent): void {
     // NetworkClient already folded the delta into its interpolation targets;
     // meshes are steered from `syncRemoteAvatars()` every render frame.
+  }
+
+  /**
+   * Spec 46 Phase 4: live re-skin fan-out — when the server echoes our own
+   * `SET_HERALDRY` (or a shard peer changes theirs), update the authoritative
+   * heraldry mirror and re-skin the local suit + buggy without reconnecting.
+   * Remote puppets are handled by the existing `syncRemoteAvatars()` lane.
+   */
+  private onHeraldryUpdated(ev: HeraldryUpdatedEvent): void {
+    if (this.disposed) return;
+    const net = this.network;
+    const isLocal = net !== null && net.playerId !== null && ev.playerId === net.playerId;
+    if (!isLocal) return;
+    this.localHeraldry = sanitizePlayerHeraldry(ev.heraldry);
+    this.previewLocalHeraldry(this.localHeraldry);
   }
 
   private addClaimMarker(ev: ClaimStakedEvent): void {
