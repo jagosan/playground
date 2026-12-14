@@ -1,8 +1,24 @@
 {
   "extends": "../../tsconfig.json",
   "compilerOptions": {
-    "types": ["node"],
+    "types": [
+      "node"
+    ],
+    "allowImportingTsExtensions": true,
     "noEmit": true
   },
-  "include": ["src/server/LunarServer.ts", "src/server/InterestManager.ts", "src/network/NetworkClient.ts", "src/database.ts", "src/economy/MarketEngine.ts", "src/world/LunarWorldGenerator.ts", "src/cosmetics/HeraldryCatalog.ts"]
+  "include": [
+    "src/server/LunarServer.ts",
+    "src/server/InterestManager.ts",
+    "src/server/OfflineBaseSimulator.ts",
+    "src/network/NetworkClient.ts",
+    "src/database.ts",
+    "src/economy/MarketEngine.ts",
+    "src/world/LunarWorldGenerator.ts",
+    "src/cosmetics/HeraldryCatalog.ts",
+    "src/base/BasePowerGrid.ts",
+    "src/base/WaterPurifier.ts",
+    "src/base/LifeSupportHydroponics.ts",
+    "scripts/probe-spec48-phase2.ts"
+  ]
 }

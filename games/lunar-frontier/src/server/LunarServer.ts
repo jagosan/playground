@@ -42,6 +42,13 @@
  * `welcome.bases`, and mutations fan out as durable `base_updated` frames
  * so every connected client re-syncs the base in real time.
  *
+ * Spec 48 Phase 2 keeps those colonies alive 24/7: an `OfflineBaseSimulator`
+ * macro-pass runs at 1 Hz (separate from the 20 Hz movement tick) for every
+ * registered base — lunar-sun-driven solar generation, battery SoC
+ * integration, water/hydroponics/smelter production with bounded 60 s-step
+ * restart catch-up — persisting state into `base_modules.state_json` and
+ * logging "While You Were Away" events into `activity_logs`.
+ *
  * A 20 Hz tick broadcasts per-player *delta* state — only the fields that
  * changed since the previous tick — to every connected client. Players,
  * claims, and resource ledgers persist through DatabaseManager ('../database').
@@ -85,6 +92,11 @@ import {
   METRICS_CONTENT_TYPE,
   ServerMetrics,
 } from './InterestManager';
+import {
+  DEFAULT_BASE_SIM_INTERVAL_S,
+  OfflineBaseSimulator,
+  type SimActivityEvent,
+} from './OfflineBaseSimulator';
 
 // ---------------------------------------------------------------------------
 // Domain types
@@ -199,6 +211,14 @@ export interface LunarServerOptions {
   interestManagement?: boolean;
   /** Spec 47 Phase 3: AOI radius in metres (default 500). */
   interestRadiusM?: number;
+  /**
+   * Spec 48 Phase 2: seconds between 24/7 offline base macro-simulation
+   * passes (default 1 Hz; 0 disables the timer — `baseSim.tick()` stays
+   * manually drivable for tests).
+   */
+  baseSimIntervalSeconds?: number;
+  /** Spec 48 Phase 2: cap on one bounded restart catch-up per base (s; default 7 days). */
+  baseSimMaxCatchupSeconds?: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -608,6 +628,12 @@ export class LunarServer {
   public readonly interest: InterestManager;
   /** Prometheus registry backing `/metrics`. */
   public readonly metrics = new ServerMetrics();
+  /**
+   * Spec 48 Phase 2: the 24/7 macro-simulator running every persistent base
+   * (power / water / hydroponics / smelter) at 1 Hz with bounded restart
+   * catch-up, independent of the 20 Hz movement tick.
+   */
+  public readonly baseSim: OfflineBaseSimulator;
   /** Wall-clock ms of the most recent completed tick (0 before first tick). */
   private lastTickAt = 0;
 
@@ -661,6 +687,18 @@ export class LunarServer {
       (envInterest === '1' || envInterest === 'true' || envInterest === 'on');
     this.interest = new InterestManager(options.interestRadiusM ?? DEFAULT_INTEREST_RADIUS_M);
 
+    // Spec 48 Phase 2: 24/7 offline base macro-simulator. Simulated state is
+    // persisted straight into `base_modules.state_json`; noteworthy events
+    // land in `activity_logs` and fan out as durable `base_updated` frames.
+    this.baseSim = new OfflineBaseSimulator(this.db, {
+      intervalSeconds: options.baseSimIntervalSeconds ?? DEFAULT_BASE_SIM_INTERVAL_S,
+      maxCatchupSeconds: options.baseSimMaxCatchupSeconds,
+      onBaseUpdated: (baseId) => {
+        void this.broadcastBaseUpdated(baseId).catch(() => undefined);
+      },
+      onActivity: (event) => this.persistSimActivity(event),
+    });
+
     this.app = Fastify({ logger: options.logger ?? false });
     this.registerRoutes();
   }
@@ -689,6 +727,9 @@ export class LunarServer {
       this.startedAt = Date.now();
       this.startTick();
       this.startMarketSync();
+      // Spec 48 Phase 2: boot the 24/7 macro-simulator (its first pass runs
+      // the bounded restart catch-up against `last_sim_ts` stamps).
+      this.baseSim.start();
       return address;
     } catch (err) {
       // Never leave a half-open server behind.
@@ -704,6 +745,10 @@ export class LunarServer {
    * Idempotent — safe when never started or already stopped.
    */
   async stop(): Promise<void> {
+    // Spec 48 Phase 2: halt the 1 Hz macro-sim and let any in-flight pass
+    // finish persisting before the database closes underneath it.
+    this.baseSim.stop();
+    await this.baseSim.idle();
     if (this.tickTimer !== null) {
       clearInterval(this.tickTimer);
       this.tickTimer = null;
@@ -1883,6 +1928,23 @@ export class LunarServer {
     if (view === null) return null;
     this.broadcastDurable({ type: 'base_updated', base: view.base, modules: view.modules });
     return view;
+  }
+
+  /**
+   * Spec 48 Phase 2: persist one macro-simulator telemetry event into the
+   * `activity_logs` "While You Were Away" feed (Spec 48 §2.1).
+   */
+  private async persistSimActivity(event: SimActivityEvent): Promise<void> {
+    await this.timedDb(() =>
+      this.db.appendActivityLog({
+        player_id: event.playerId,
+        base_id: event.baseId,
+        event_type: event.type,
+        summary: event.summary,
+        delta_json: JSON.stringify(event.delta),
+        ts: event.ts,
+      }),
+    );
   }
 
   /** Live waypoints whose expiry has not passed yet. */
