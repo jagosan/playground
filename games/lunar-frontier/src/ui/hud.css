@@ -3959,3 +3959,216 @@
     flex: 1;
   }
 }
+
+/* ==========================================================================
+   Spec 48 Phase 4 — Delegation Console (#delegation-console).
+   Glassmorphic modal beside #garage-terminal / #avatar-customizer: queue
+   avatar task orders at a persistent colony, toggle auto-repeat, take
+   manual control, and read the "While You Were Away" briefing.
+   ========================================================================== */
+#delegation-console {
+  position: absolute;
+  inset: 0;
+  z-index: 62;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: min(430px, 92vw);
+  max-height: 86vh;
+  overflow-y: auto;
+  margin: auto;
+  padding: 16px 18px;
+  border: 1px solid rgba(120, 220, 255, 0.35);
+  border-radius: 14px;
+  background: linear-gradient(160deg, rgba(8, 18, 30, 0.92), rgba(10, 28, 38, 0.88));
+  box-shadow: 0 0 34px rgba(40, 180, 220, 0.22), inset 0 0 18px rgba(60, 200, 255, 0.06);
+  color: #d7f3ff;
+  font-family: "Segoe UI", "Roboto", sans-serif;
+  font-size: 13px;
+  backdrop-filter: blur(9px);
+}
+
+#delegation-console.is-hidden {
+  display: none;
+}
+
+#delegation-console .delegation-console-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: 6px;
+  border-bottom: 1px solid rgba(120, 220, 255, 0.22);
+}
+
+#delegation-console .delegation-console-title {
+  letter-spacing: 2px;
+  font-weight: 700;
+  color: #7fe3ff;
+  text-shadow: 0 0 8px rgba(60, 200, 255, 0.55);
+}
+
+#delegation-console .delegation-close {
+  padding: 2px 10px;
+  border: 1px solid rgba(255, 160, 120, 0.5);
+  border-radius: 8px;
+  background: rgba(60, 20, 30, 0.6);
+  color: #ffb08a;
+  cursor: pointer;
+}
+
+#delegation-console .delegation-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+#delegation-console .delegation-section-label {
+  letter-spacing: 1.6px;
+  font-size: 10px;
+  color: rgba(160, 225, 255, 0.75);
+}
+
+#delegation-console .delegation-host {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+#delegation-console .delegation-host-orders,
+#delegation-console .delegation-host-queue {
+  flex-direction: column;
+  flex-wrap: nowrap;
+}
+
+#delegation-console .delegation-empty {
+  font-style: italic;
+  color: rgba(160, 200, 190, 0.6);
+}
+
+#delegation-console .delegation-base {
+  padding: 6px 10px;
+  border: 1px solid rgba(255, 190, 90, 0.4);
+  border-radius: 8px;
+  background: rgba(40, 32, 16, 0.55);
+  color: #ffd9a0;
+  cursor: pointer;
+}
+
+#delegation-console .delegation-base.is-selected {
+  border-color: rgba(255, 210, 120, 0.95);
+  background: rgba(96, 68, 24, 0.75);
+  box-shadow: 0 0 10px rgba(255, 190, 90, 0.35);
+}
+
+#delegation-console .delegation-action {
+  flex: 1 1 46%;
+  padding: 8px 8px;
+  border: 1px solid rgba(120, 220, 255, 0.45);
+  border-radius: 9px;
+  background: rgba(16, 44, 58, 0.7);
+  color: #cdf1ff;
+  letter-spacing: 0.6px;
+  cursor: pointer;
+}
+
+#delegation-console .delegation-action:hover {
+  background: rgba(28, 70, 74, 0.85);
+}
+
+#delegation-console .delegation-auto-repeat {
+  padding: 6px 10px;
+  border: 1px dashed rgba(140, 255, 190, 0.45);
+  border-radius: 8px;
+  background: rgba(12, 40, 30, 0.55);
+  color: #9fe8c4;
+  cursor: pointer;
+}
+
+#delegation-console .delegation-auto-repeat[data-delegation-auto-repeat='on'] {
+  border-style: solid;
+  border-color: rgba(120, 255, 175, 0.95);
+  background: rgba(20, 84, 56, 0.8);
+  box-shadow: 0 0 10px rgba(110, 255, 170, 0.35);
+}
+
+#delegation-console .delegation-feedback {
+  min-height: 16px;
+  font-size: 11px;
+  color: rgba(190, 230, 255, 0.85);
+}
+
+#delegation-console .delegation-feedback.is-ok {
+  color: #9fe8b8;
+}
+
+#delegation-console .delegation-feedback.is-error {
+  color: #ff9d92;
+}
+
+#delegation-console .delegation-order {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 9px;
+  border: 1px solid rgba(120, 220, 255, 0.28);
+  border-radius: 8px;
+  background: rgba(12, 30, 44, 0.6);
+}
+
+#delegation-console .delegation-order[data-delegation-order-status='RUNNING'] {
+  border-color: rgba(140, 255, 180, 0.6);
+}
+
+#delegation-console .delegation-order[data-delegation-order-status='PAUSED'] {
+  border-color: rgba(255, 210, 110, 0.6);
+}
+
+#delegation-console .delegation-order-cancel {
+  padding: 1px 8px;
+  border: 1px solid rgba(255, 140, 120, 0.5);
+  border-radius: 6px;
+  background: rgba(60, 18, 22, 0.6);
+  color: #ffab9a;
+  cursor: pointer;
+}
+
+#delegation-console .delegation-queued {
+  padding: 5px 9px;
+  border: 1px dashed rgba(120, 220, 255, 0.35);
+  border-radius: 8px;
+  background: rgba(10, 24, 36, 0.5);
+  color: rgba(170, 220, 245, 0.85);
+}
+
+#delegation-console .delegation-take-control {
+  padding: 9px 10px;
+  border: 1px solid rgba(160, 255, 210, 0.6);
+  border-radius: 10px;
+  background: rgba(18, 58, 44, 0.75);
+  color: #c9ffe6;
+  letter-spacing: 1.2px;
+  cursor: pointer;
+}
+
+#delegation-console .delegation-away-totals {
+  font-weight: 600;
+  color: #ffe6b3;
+}
+
+#delegation-console .delegation-away-log {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  max-height: 150px;
+  overflow-y: auto;
+  padding: 6px 8px;
+  border: 1px solid rgba(255, 200, 120, 0.22);
+  border-radius: 8px;
+  background: rgba(24, 20, 10, 0.45);
+}
+
+#delegation-console .delegation-activity {
+  font-size: 11px;
+  color: rgba(235, 226, 200, 0.9);
+}

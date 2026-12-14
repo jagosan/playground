@@ -63,6 +63,12 @@ export interface MoveState {
   mode?: TravelMode;
   yaw?: number;
   pitch?: number;
+  /**
+   * Spec 48 §3.2: seamless delegation takeover. When true, the server pauses
+   * the sender's running delegation order *before* applying the position, so
+   * manual control hands over from the delegated position without a teleport.
+   */
+  manualOverride?: boolean;
 }
 
 /** Coords for a CLAIM frame. `kind` maps to the server's `claim_type`. */
@@ -167,6 +173,22 @@ export interface WelcomeEvent {
   veins: VeinStateWire[];
   /** Spec 47 Phase 2: squad waypoints currently alive on the shard. */
   waypoints: WaypointWire[];
+  /**
+   * Spec 48 Phase 1/4: every persistent colony on the shard (base + modules)
+   * at join time, so a client renders colonies its neighbours built while
+   * its own owner was offline.
+   */
+  bases: PersistentBaseWire[];
+  /**
+   * Spec 48 Phase 3/4: the local player's open delegation orders
+   * (PENDING/RUNNING/PAUSED) — the console's console-state seed.
+   */
+  delegations: DelegationWire[];
+  /**
+   * Spec 48 §3.2: the "While You Were Away" briefing computed from the
+   * player's recent activity log (null when the shard sent none).
+   */
+  offlineSummary: OfflineSummaryWire | null;
 }
 
 /** Spec 46 Phase 3: a player's heraldry changed on the server (live re-skin). */
@@ -299,6 +321,120 @@ export interface ClientErrorEvent {
   raw: Record<string, unknown> | null;
 }
 
+// ---------------------------------------------------------------------------
+// Spec 48 Phase 4 — persistent colonies, delegation orders, offline briefing
+// ---------------------------------------------------------------------------
+
+/** Closed vocabulary of delegable order kinds (mirrors the server's check). */
+export const DELEGATION_ORDER_KINDS: readonly DelegationOrderKindWire[] = [
+  'MINE_REGOLITH',
+  'BUILD_OUT_BASE',
+  'HAUL_TO_TRADING_POST',
+  'MAINTAIN_BASE',
+];
+
+export type DelegationOrderKindWire =
+  | 'MINE_REGOLITH'
+  | 'BUILD_OUT_BASE'
+  | 'HAUL_TO_TRADING_POST'
+  | 'MAINTAIN_BASE';
+
+export type DelegationStatusWire =
+  | 'PENDING'
+  | 'RUNNING'
+  | 'PAUSED'
+  | 'COMPLETED'
+  | 'CANCELLED';
+
+/** One installed base module as the wire ships it (snake_case row). */
+export interface BaseModuleWire {
+  moduleId: string;
+  baseId: string;
+  kind: string;
+  tier: number;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+}
+
+/**
+ * Spec 48 Phase 1 `PersistedBaseView`: one persistent player base joined
+ * with its installed modules — the unit `welcome.bases` and `base_updated`
+ * frames carry so a client can render a whole colony from one frame.
+ */
+export interface PersistentBaseWire {
+  baseId: string;
+  ownerId: string;
+  name: string;
+  x: number;
+  y: number;
+  z: number;
+  modules: BaseModuleWire[];
+}
+
+/**
+ * One delegation order as the wire ships it — either a raw
+ * `delegated_orders` row (welcome.delegations) or the engine-augmented
+ * snapshot row (`delegation_issued` / `delegation_updated`, which add
+ * `phase` + `mined_kg`). `params_json` (camelCase `DelegationOrder`) is
+ * unpacked into `baseId` / `autoRepeat` / `targetAmountKg`.
+ */
+export interface DelegationWire {
+  orderId: string;
+  playerId: string;
+  kind: string;
+  status: DelegationStatusWire;
+  /** Behaviour-loop phase ('' for rehydrated rows the engine never ran). */
+  phase: string;
+  progress: number;
+  minedKg: number;
+  baseId: string;
+  autoRepeat: boolean;
+  targetAmountKg: number | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+/** Spec 48 §3.2: the aggregate "While You Were Away" briefing. */
+export interface OfflineSummaryWire {
+  totals: {
+    regolithMinedKg: number;
+    modulesBuilt: number;
+    creditsEarned: number;
+  };
+  recent: Array<{ eventType: string; summary: string; ts: number }>;
+}
+
+export interface BaseUpdatedEvent {
+  base: PersistentBaseWire;
+  /** Monotonic durable seq (0 for unsynced legacy frames). */
+  seq: number;
+  raw: Record<string, unknown>;
+}
+
+export interface DelegationUpdatedEvent {
+  delegation: DelegationWire;
+  seq: number;
+  raw: Record<string, unknown>;
+}
+
+export interface DelegationTerminalEvent {
+  playerId: string;
+  orderIds: string[];
+  raw: Record<string, unknown>;
+}
+
+/** Payload for {@link NetworkClient.delegateOrder}. */
+export interface DelegateOrderRequest {
+  kind: DelegationOrderKindWire;
+  baseId: string;
+  targetResource?: MiningResource;
+  targetAmountKg?: number;
+  blueprintQueue?: Array<{ kind: string; x: number; y: number; z: number }>;
+  autoRepeat?: boolean;
+}
+
 export interface ConnectionEvent {
   url: string;
   attempt?: number;
@@ -334,6 +470,12 @@ export interface ClientEventMap {
   mine_result: Record<string, unknown>;
   claim_result: Record<string, unknown>;
   rail_laid: Record<string, unknown>;
+  /** Spec 48 Phase 4 frames: persistent colonies + delegation console. */
+  base_updated: BaseUpdatedEvent;
+  delegation_updated: DelegationUpdatedEvent;
+  delegation_issued: DelegationUpdatedEvent;
+  delegation_cancelled: DelegationTerminalEvent;
+  delegation_paused: DelegationTerminalEvent;
   /** Raw passthrough of every successfully parsed inbound frame. */
   message: Record<string, unknown>;
 }
@@ -540,6 +682,160 @@ function parseWaypointArray(value: unknown): WaypointWire[] {
 }
 
 // ---------------------------------------------------------------------------
+// Spec 48 Phase 4 — wire parsers for colonies / delegations / offline brief
+// ---------------------------------------------------------------------------
+
+/** One `base_modules` row from the wire; unknown kinds pass through as text. */
+function parseBaseModuleFrame(value: unknown): BaseModuleWire | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
+  const rec = value as Record<string, unknown>;
+  const moduleId = typeof rec['module_id'] === 'string' ? rec['module_id'] : '';
+  if (moduleId.length === 0) return null;
+  return {
+    moduleId,
+    baseId: typeof rec['base_id'] === 'string' ? rec['base_id'] : '',
+    kind: typeof rec['kind'] === 'string' ? rec['kind'] : 'storage_hopper',
+    tier: finiteOrNull(rec['tier']) ?? 1,
+    x: finiteOrNull(rec['x']) ?? 0,
+    y: finiteOrNull(rec['y']) ?? 0,
+    z: finiteOrNull(rec['z']) ?? 0,
+    yaw: finiteOrNull(rec['yaw']) ?? 0,
+  };
+}
+
+/**
+ * Spec 48 Phase 1: one `{ base, modules }` colony view (`welcome.bases`,
+ * `base_updated`). A base without a `base_id` is meaningless → null; module
+ * rows that fail validation are dropped rather than throwing.
+ */
+function parsePersistentBaseFrame(value: unknown): PersistentBaseWire | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
+  const rec = value as Record<string, unknown>;
+  const base = rec['base'];
+  if (typeof base !== 'object' || base === null || Array.isArray(base)) return null;
+  const bag = base as Record<string, unknown>;
+  const baseId = typeof bag['base_id'] === 'string' ? bag['base_id'] : '';
+  if (baseId.length === 0) return null;
+  const modules: BaseModuleWire[] = [];
+  if (Array.isArray(rec['modules'])) {
+    for (const entry of rec['modules'] as unknown[]) {
+      const mod = parseBaseModuleFrame(entry);
+      if (mod !== null) modules.push(mod);
+    }
+  }
+  return {
+    baseId,
+    ownerId: typeof bag['owner_id'] === 'string' ? bag['owner_id'] : '',
+    name: typeof bag['name'] === 'string' ? bag['name'] : 'Colony',
+    x: finiteOrNull(bag['x']) ?? 0,
+    y: finiteOrNull(bag['y']) ?? 0,
+    z: finiteOrNull(bag['z']) ?? 0,
+    modules,
+  };
+}
+
+function parsePersistentBaseArray(value: unknown): PersistentBaseWire[] {
+  if (!Array.isArray(value)) return [];
+  const out: PersistentBaseWire[] = [];
+  for (const entry of value) {
+    const base = parsePersistentBaseFrame(entry);
+    if (base !== null) out.push(base);
+  }
+  return out;
+}
+
+const DELEGATION_STATUSES: readonly DelegationStatusWire[] = [
+  'PENDING',
+  'RUNNING',
+  'PAUSED',
+  'COMPLETED',
+  'CANCELLED',
+];
+
+/**
+ * One `delegated_orders` row (raw or engine-augmented). `params_json` is the
+ * camelCase `DelegationOrder` the server persisted — its `baseId` /
+ * `autoRepeat` / `targetAmountKg` are unpacked here so console code never
+ * re-parses JSON. A row without an `order_id` is dropped.
+ */
+function parseDelegationRow(value: unknown): DelegationWire | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
+  const rec = value as Record<string, unknown>;
+  const orderId = typeof rec['order_id'] === 'string' ? rec['order_id'] : '';
+  if (orderId.length === 0) return null;
+  let params: Record<string, unknown> = {};
+  if (typeof rec['params_json'] === 'string') {
+    try {
+      const parsed: unknown = JSON.parse(rec['params_json']);
+      if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+        params = parsed as Record<string, unknown>;
+      }
+    } catch {
+      /* corrupt params blob → base fields degrade to defaults, row survives */
+    }
+  }
+  const rawStatus = rec['status'];
+  const status =
+    DELEGATION_STATUSES.find((s) => s === rawStatus) ?? 'PENDING';
+  const targetAmount = finiteOrNull(params['targetAmountKg']);
+  return {
+    orderId,
+    playerId: typeof rec['player_id'] === 'string' ? rec['player_id'] : '',
+    kind: typeof rec['kind'] === 'string' ? rec['kind'] : '',
+    status,
+    phase: typeof rec['phase'] === 'string' ? rec['phase'] : '',
+    progress: clampFinite(finiteOrNull(rec['progress']) ?? 0, 0),
+    minedKg: clampFinite(finiteOrNull(rec['mined_kg']) ?? 0, 0),
+    baseId: typeof params['baseId'] === 'string' ? params['baseId'] : '',
+    autoRepeat: params['autoRepeat'] === true,
+    targetAmountKg: targetAmount,
+    createdAt: finiteOrNull(rec['created_at']) ?? 0,
+    updatedAt: finiteOrNull(rec['updated_at']) ?? 0,
+  };
+}
+
+function parseDelegationArray(value: unknown): DelegationWire[] {
+  if (!Array.isArray(value)) return [];
+  const out: DelegationWire[] = [];
+  for (const entry of value) {
+    const row = parseDelegationRow(entry);
+    if (row !== null) out.push(row);
+  }
+  return out;
+}
+
+/** Parses the `offlineSummary` object of a welcome frame (null when absent). */
+function parseOfflineSummaryFrame(value: unknown): OfflineSummaryWire | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
+  const rec = value as Record<string, unknown>;
+  const totals = rec['totals'];
+  const totalsRec =
+    typeof totals === 'object' && totals !== null && !Array.isArray(totals)
+      ? (totals as Record<string, unknown>)
+      : {};
+  const recent: OfflineSummaryWire['recent'] = [];
+  if (Array.isArray(rec['recent'])) {
+    for (const entry of rec['recent'] as unknown[]) {
+      if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) continue;
+      const e = entry as Record<string, unknown>;
+      recent.push({
+        eventType: typeof e['eventType'] === 'string' ? e['eventType'] : '',
+        summary: typeof e['summary'] === 'string' ? e['summary'] : '',
+        ts: finiteOrNull(e['ts']) ?? 0,
+      });
+    }
+  }
+  return {
+    totals: {
+      regolithMinedKg: finiteOrNull(totalsRec['regolithMinedKg']) ?? 0,
+      modulesBuilt: finiteOrNull(totalsRec['modulesBuilt']) ?? 0,
+      creditsEarned: finiteOrNull(totalsRec['creditsEarned']) ?? 0,
+    },
+    recent,
+  };
+}
+
+// ---------------------------------------------------------------------------
 // Options
 // ---------------------------------------------------------------------------
 
@@ -698,6 +994,18 @@ export class NetworkClient {
   private readonly veinsState = new Map<string, VeinStateWire>();
   /** Live squad waypoints, kept current by ping/expiry frames. */
   private readonly waypointsState = new Map<string, WaypointWire>();
+  /**
+   * Spec 48 Phase 4: persistent colony registry (`welcome.bases` seed,
+   * `base_updated` updates) kept current for renderers.
+   */
+  private readonly persistentBasesState = new Map<string, PersistentBaseWire>();
+  /**
+   * Spec 48 Phase 4: delegation orders seen this session (`welcome.delegations`
+   * seed, issued/updated/paused/cancelled updates).
+   */
+  private readonly delegationsState = new Map<string, DelegationWire>();
+  /** Spec 48 §3.2: last `welcome`'s "While You Were Away" briefing. */
+  private offlineSummaryState: OfflineSummaryWire | null = null;
 
   private readonly handlers = new Map<string, Set<(payload: never) => void>>();
   private readonly history: HistoryEntry[] = [];
@@ -1039,6 +1347,9 @@ export class NetworkClient {
       }
       payload.mode = state.mode;
     }
+    // Spec 48 §3.2: delegation takeover rides the MOVE frame itself, so the
+    // server pauses the order before applying the position (no teleport).
+    if (state.manualOverride === true) payload.manualOverride = true;
     this.sendFrame({ type: 'MOVE', payload });
   }
 
@@ -1122,6 +1433,75 @@ export class NetworkClient {
   /** Ask the server to push a fresh `market_sync` right now. */
   marketQuery(): void {
     this.sendFrame({ type: 'MARKET_QUERY', payload: {} });
+  }
+
+  /**
+   * Spec 48 Phase 4: queue a high-level avatar task-delegation order at one
+   * of the local player's own bases (`DELEGATE` frame). The server validates
+   * ownership + shape, persists a `delegated_orders` row and acks with
+   * `delegation_issued` (refusals arrive as `error`). One order is active per
+   * player — issuing a new one supersedes any order still open.
+   */
+  delegateOrder(order: DelegateOrderRequest): void {
+    if (order === null || typeof order !== 'object') {
+      throw new TypeError('NetworkClient.delegateOrder: order object required');
+    }
+    if (!DELEGATION_ORDER_KINDS.some((kind) => kind === order.kind)) {
+      throw new TypeError(
+        `NetworkClient.delegateOrder: kind must be one of ${DELEGATION_ORDER_KINDS.join(', ')}`,
+      );
+    }
+    if (typeof order.baseId !== 'string' || order.baseId.trim().length === 0) {
+      throw new TypeError('NetworkClient.delegateOrder: base_id must be a non-empty string');
+    }
+    const payload: Record<string, unknown> = {
+      kind: order.kind,
+      base_id: order.baseId.trim(),
+      auto_repeat: order.autoRepeat === true,
+    };
+    if (order.targetResource !== undefined) {
+      payload.target_resource = order.targetResource;
+    }
+    if (order.targetAmountKg !== undefined) {
+      if (!Number.isFinite(order.targetAmountKg) || order.targetAmountKg <= 0) {
+        throw new TypeError('NetworkClient.delegateOrder: targetAmountKg must be > 0');
+      }
+      payload.target_amount_kg = order.targetAmountKg;
+    }
+    if (order.blueprintQueue !== undefined) {
+      if (!Array.isArray(order.blueprintQueue) || order.blueprintQueue.length === 0) {
+        throw new TypeError('NetworkClient.delegateOrder: blueprintQueue must be a non-empty array');
+      }
+      for (const slot of order.blueprintQueue) {
+        if (
+          typeof slot.kind !== 'string' ||
+          slot.kind.length === 0 ||
+          !Number.isFinite(slot.x) ||
+          !Number.isFinite(slot.y) ||
+          !Number.isFinite(slot.z)
+        ) {
+          throw new TypeError(
+            'NetworkClient.delegateOrder: blueprint slots need kind + finite [x, y, z]',
+          );
+        }
+      }
+      payload.blueprint_queue = order.blueprintQueue.map((slot) => ({ ...slot }));
+    }
+    this.sendFrame({ type: 'DELEGATE', payload });
+  }
+
+  /** Spec 48 Phase 4: cancel the local player's open delegation order(s). */
+  cancelDelegation(): void {
+    this.sendFrame({ type: 'DELEGATE_CANCEL', payload: {} });
+  }
+
+  /**
+   * Spec 48 §3.2: the explicit `[Take Manual Control]` trigger — pauses the
+   * running delegation without moving the avatar (for click-to-take-over
+   * flows; movement itself takes over through `sendMove({ manualOverride })`).
+   */
+  takeManualControl(): void {
+    this.sendFrame({ type: 'TAKE_MANUAL_CONTROL', payload: {} });
   }
 
   /**
@@ -1335,6 +1715,83 @@ export class NetworkClient {
         });
         break;
       }
+      case 'base_updated': {
+        // Spec 48 Phase 1/4: durable colony mutation — base + modules re-sent
+        // wholesale, so the renderer never has to diff partial rows.
+        const rec = asRecord(frame);
+        const base = parsePersistentBaseFrame(rec);
+        if (base !== null) {
+          this.persistentBasesState.set(base.baseId, base);
+          this.dispatchLocal('base_updated', {
+            base,
+            seq: finiteOrNull(rec['seq']) ?? 0,
+            raw: rec,
+          });
+        } else {
+          this.dispatchLocal('error', {
+            code: 'bad_base_frame',
+            message: 'base_updated frame carried no valid { base, modules } view',
+            raw: rec,
+          });
+        }
+        break;
+      }
+      case 'delegation_updated':
+      case 'delegation_issued': {
+        // Spec 48 Phase 3/4: one delegation order transition (durable for
+        // `delegation_updated`, unicast ack for `delegation_issued`).
+        const rec = asRecord(frame);
+        const delegation = parseDelegationRow(rec['delegation']);
+        if (delegation !== null) {
+          this.delegationsState.set(delegation.orderId, delegation);
+          this.dispatchLocal(
+            type === 'delegation_issued' ? 'delegation_issued' : 'delegation_updated',
+            {
+              delegation,
+              seq: finiteOrNull(rec['seq']) ?? 0,
+              raw: rec,
+            },
+          );
+        } else {
+          this.dispatchLocal('error', {
+            code: 'bad_delegation_frame',
+            message: `${type} frame carried no valid delegation row`,
+            raw: rec,
+          });
+        }
+        break;
+      }
+      case 'delegation_cancelled':
+      case 'delegation_paused': {
+        // Spec 48 Phase 3/4: lifecycle fan-out keyed by order id list.
+        const rec = asRecord(frame);
+        const orderIds = Array.isArray(rec['cancelled_order_ids'])
+          ? (rec['cancelled_order_ids'] as unknown[]).filter(
+              (id): id is string => typeof id === 'string',
+            )
+          : Array.isArray(rec['paused_order_ids'])
+            ? (rec['paused_order_ids'] as unknown[]).filter(
+                (id): id is string => typeof id === 'string',
+              )
+            : [];
+        const terminalStatus: DelegationStatusWire =
+          type === 'delegation_cancelled' ? 'CANCELLED' : 'PAUSED';
+        for (const orderId of orderIds) {
+          const known = this.delegationsState.get(orderId);
+          if (known !== undefined) {
+            this.delegationsState.set(orderId, { ...known, status: terminalStatus });
+          }
+        }
+        this.dispatchLocal(
+          type === 'delegation_cancelled' ? 'delegation_cancelled' : 'delegation_paused',
+          {
+            playerId: typeof rec['player_id'] === 'string' ? (rec['player_id'] as string) : '',
+            orderIds,
+            raw: rec,
+          },
+        );
+        break;
+      }
       case 'chat_message': {
         // Spec 47 Phase 2: squad chat relay.
         const rec = asRecord(frame);
@@ -1486,6 +1943,18 @@ export class NetworkClient {
     this.waypointsState.clear();
     for (const wp of waypoints) this.waypointsState.set(wp.id, wp);
 
+    // Spec 48 Phase 4: hydrate the persistent-colony registry, the local
+    // player's open delegation orders, and the offline briefing (server
+    // truth wins wholesale; the console renders straight from these).
+    const bases = parsePersistentBaseArray(frame['bases']);
+    this.persistentBasesState.clear();
+    for (const base of bases) this.persistentBasesState.set(base.baseId, base);
+    const delegations = parseDelegationArray(frame['delegations']);
+    this.delegationsState.clear();
+    for (const order of delegations) this.delegationsState.set(order.orderId, order);
+    const offlineSummary = parseOfflineSummaryFrame(frame['offlineSummary']);
+    this.offlineSummaryState = offlineSummary;
+
     return {
       player: identity,
       state: asRecord(frame['state']),
@@ -1503,6 +1972,9 @@ export class NetworkClient {
       sessionToken,
       veins,
       waypoints,
+      bases,
+      delegations,
+      offlineSummary,
     };
   }
 
@@ -1832,6 +2304,38 @@ export class NetworkClient {
       if (wp.expiresAt > now || wp.expiresAt === 0) out.push(wp);
     }
     return out;
+  }
+
+  /**
+   * Spec 48 Phase 4: every persistent colony currently known on the shard
+   * (`welcome.bases` seed + `base_updated` updates) — the unit renderers
+   * consume.
+   */
+  persistentBasesView(): PersistentBaseWire[] {
+    return [...this.persistentBasesState.values()];
+  }
+
+  /** Look up one persistent colony by base id (Spec 48 Phase 4). */
+  getPersistentBase(baseId: string): PersistentBaseWire | undefined {
+    return this.persistentBasesState.get(baseId);
+  }
+
+  /**
+   * Spec 48 Phase 4: delegation orders observed this session. Pass a
+   * `playerId` to scope to one player (the console shows only its own).
+   */
+  delegationsView(playerId?: string): DelegationWire[] {
+    const out: DelegationWire[] = [];
+    for (const order of this.delegationsState.values()) {
+      if (playerId !== undefined && order.playerId !== playerId) continue;
+      out.push(order);
+    }
+    return out;
+  }
+
+  /** Spec 48 §3.2: the last welcome's "While You Were Away" briefing. */
+  get offlineSummaryView(): OfflineSummaryWire | null {
+    return this.offlineSummaryState;
   }
 
   get lastHeartbeatAt(): number | null {

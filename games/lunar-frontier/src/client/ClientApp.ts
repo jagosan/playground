@@ -118,9 +118,11 @@ import {
   type SuitInput,
 } from '../physics/TraversalPhysics.ts';
 import NetworkClient, {
+  type BaseUpdatedEvent,
   type ClaimStakedEvent,
   type ClientErrorEvent,
   type ConnectionEvent,
+  type DelegationUpdatedEvent,
   type HeraldryUpdatedEvent,
   type MarketSyncEvent,
   type MiningResource,
@@ -174,11 +176,28 @@ import type { PurchaseResult } from '../garage/BuggyUpgradeSystem.ts';
 // `SET_HERALDRY` replication lane (server validates, persists, broadcasts).
 import { AvatarCustomizerUI } from '../ui/AvatarCustomizerUI.ts';
 import { sanitizePlayerHeraldry, type PlayerHeraldry } from '../cosmetics/HeraldryCatalog.ts';
+// Spec 48 Phase 4: delegation console — queue avatar task orders at one's
+// persistent colony ("Mine Regolith & Build Out Base"), toggle auto-repeat,
+// take manual control in place, and read the "While You Were Away" briefing.
+// The wire lane (DELEGATE / DELEGATE_CANCEL / TAKE_MANUAL_CONTROL outbound,
+// base_updated / delegation_* inbound) lives in NetworkClient.
+import { DelegationConsoleUI } from '../ui/DelegationConsoleUI.ts';
+import type {
+  DelegationAwayBriefing,
+  DelegationConsoleBase,
+  DelegationConsoleOrder,
+  DelegationIssueRequest,
+} from '../ui/DelegationConsoleUI.ts';
 // Spec 47 Phase 1: remote peer puppet rigs (spawn/mode-switch/animation/tag).
 import { RemotePeerRig } from '../entities/RemotePeerRig.ts';
 
 /** Structural document handle the garage terminal builds against. */
 type GarageTerminalDoc = NonNullable<ConstructorParameters<typeof GarageTerminalUI>[0]['document']>;
+
+/** Structural document handle the delegation console builds against (Spec 48). */
+type DelegationConsoleDoc = NonNullable<
+  NonNullable<ConstructorParameters<typeof DelegationConsoleUI>[0]>['document']
+>;
 
 /** Structural document handle the avatar customizer builds against. */
 type AvatarCustomizerDoc = NonNullable<
@@ -613,6 +632,9 @@ export const ACTION_KEYS: Readonly<Record<string, string>> = {
   // Spec 46 Phase 4: `[P]` raises/lowers the avatar customizer (palette,
   // crest heraldry, callsign stencil) with live suit/buggy preview.
   KeyP: 'customizer',
+  // Spec 48 Phase 4: `[O]` raises/lowers the Delegation Console (operator
+  // orders run while the prospector sleeps).
+  KeyO: 'delegation',
   // Spec 17 Phase 4: environment toggle — Earth Proving Grounds ⇄ Lunar.
   KeyR: 'track',
   // Spec 18 §6.2: comms log toggle — hide/re-open the last transmission.
@@ -1339,6 +1361,19 @@ export class ClientApp {
   private buggyUpgrades: BuggyUpgradeSystem | null = null;
   private garageTerminal: GarageTerminalUI | null = null;
   private garageCreditBalance: number | null = null;
+  // Spec 48 Phase 4: delegation console layer. The modal is the glass UI;
+  // `delegationDraftQueue` holds composite follow-ups (BUILD_OUT_BASE staged
+  // behind a running MINE_REGOLITH — the server allows one open order per
+  // player) and `lastIssuedOrderId` anchors when a draft pops.
+  // `localPlayerId` scopes the delegation/colony views to the local player.
+  private delegationConsole: DelegationConsoleUI | null = null;
+  private readonly delegationDraftQueue: Array<{
+    kind: 'BUILD_OUT_BASE';
+    baseId: string;
+    autoRepeat: boolean;
+  }> = [];
+  private lastIssuedOrderId = '';
+  private localPlayerId = '';
   // Spec 46 Phase 4: avatar customizer layer. The modal edits a draft
   // `PlayerHeraldry`; every selection change previews live on the local suit
   // and buggy, Apply commits through `network.setHeraldry` (server validates,
@@ -1853,6 +1888,25 @@ export class ClientApp {
           this.restoreLocalHeraldryPreview();
           this.hudFeedback('customizer closed — livery kept', 'info');
         },
+      });
+    }
+
+    // Spec 48 Phase 4: delegation console modal (COLONY selector, order
+    // deck with AUTO-REPEAT, OPEN ORDERS / QUEUE, [Take Manual Control],
+    // "While You Were Away" briefing). Built beside the garage/customizer;
+    // presses funnel through `issueDelegationFromConsole` → the DELEGATE lane.
+    const delegationDoc = (globalThis as unknown as { document?: Document }).document;
+    if (delegationDoc !== undefined && delegationDoc !== null) {
+      this.delegationConsole = new DelegationConsoleUI({
+        document: delegationDoc as unknown as DelegationConsoleDoc,
+        getBases: () => this.getOwnPersistentBases(),
+        getOpenOrders: () => this.getOpenDelegationOrders(),
+        getQueuedOrders: () => this.getQueuedDelegationDrafts(),
+        getAwayBriefing: () => this.getAwayBriefing(),
+        onIssueOrder: (request) => this.issueDelegationFromConsole(request),
+        onCancelOrder: () => this.cancelDelegationFromConsole(),
+        onTakeControl: () => this.takeManualControlFromConsole(),
+        onClose: () => this.hudFeedback('delegation console closed — orders keep working', 'info'),
       });
     }
 
@@ -2515,6 +2569,9 @@ export class ClientApp {
     // Spec 46 Phase 4: avatar customizer modal tears down beside the garage.
     this.customizer?.dispose();
     this.customizer = null;
+    // Spec 48 Phase 4: delegation console modal tears down beside them.
+    this.delegationConsole?.dispose();
+    this.delegationConsole = null;
     this.hud?.dispose();
     this.hud = null;
   }
@@ -4001,6 +4058,10 @@ export class ClientApp {
       case 'customizer':
         this.toggleCustomizer();
         break;
+      case 'delegation':
+        // Spec 48 Phase 4: [O] raises/lowers the Delegation Console.
+        this.toggleDelegationConsole();
+        break;
       case 'base':
         this.toggleBaseOverview();
         break;
@@ -4008,6 +4069,7 @@ export class ClientApp {
         this.hud?.hideTradeDialog();
         this.hud?.hideBaseOverview();
         this.customizer?.hide();
+        this.delegationConsole?.hide();
         break;
       default:
         break;
@@ -4093,6 +4155,263 @@ export class ClientApp {
   /** Mounted garage terminal (harness readback), null headless / after dispose. */
   getGarageTerminal(): GarageTerminalUI | null {
     return this.garageTerminal;
+  }
+
+  // -- Spec 48 Phase 4: delegation console & persistent colonies ------------------
+
+  /**
+   * Raise/lower the holographic Delegation Console ([O]). Like the garage
+   * terminal, opening parks the world: held keys drop and competing overlays
+   * (trade dialog, topo map) are dismissed. Returns new visibility, or `null`
+   * with no display surface.
+   */
+  toggleDelegationConsole(): boolean | null {
+    if (this.disposed) return null;
+    const term = this.delegationConsole;
+    if (term === null) {
+      this.hudFeedback('delegation console unavailable — no display surface', 'error');
+      return null;
+    }
+    if (term.isOpen()) {
+      term.hide();
+      return false;
+    }
+    this.pressed.clear();
+    const hud = this.hud;
+    if (hud !== null && hud.isTradeDialogOpen()) hud.hideTradeDialog();
+    if (hud !== null && hud.isMapVisible()) hud.hideMap();
+    this.syncPersistentColoniesFromNetwork();
+    term.refresh();
+    term.show();
+    this.hudFeedback(
+      'DELEGATION CONSOLE · pick colony · issue order · orders run while you sleep · [O]/ESC exit',
+      'info',
+    );
+    return true;
+  }
+
+  /** Mounted delegation console (harness readback), null headless / after dispose. */
+  getDelegationConsole(): DelegationConsoleUI | null {
+    return this.delegationConsole;
+  }
+
+  /** Re-render the console from live NetworkClient state (no-op headless). */
+  private refreshDelegationConsole(): void {
+    this.delegationConsole?.refresh();
+  }
+
+  /** The local player's own persistent colonies — the COLONY selector rows. */
+  private getOwnPersistentBases(): DelegationConsoleBase[] {
+    const net = this.network;
+    if (net === null || this.localPlayerId.length === 0) return [];
+    const out: DelegationConsoleBase[] = [];
+    for (const base of net.persistentBasesView()) {
+      if (base.ownerId !== this.localPlayerId) continue;
+      out.push({ baseId: base.baseId, name: base.name, x: base.x, y: base.y });
+    }
+    return out;
+  }
+
+  /** The local player's open (PENDING/RUNNING/PAUSED) delegation orders. */
+  private getOpenDelegationOrders(): DelegationConsoleOrder[] {
+    const net = this.network;
+    if (net === null || this.localPlayerId.length === 0) return [];
+    const out: DelegationConsoleOrder[] = [];
+    for (const order of net.delegationsView(this.localPlayerId)) {
+      if (order.status !== 'PENDING' && order.status !== 'RUNNING' && order.status !== 'PAUSED') {
+        continue;
+      }
+      out.push({
+        orderId: order.orderId,
+        kind: order.kind,
+        status: order.status,
+        phase: order.phase,
+        progress: order.progress,
+        autoRepeat: order.autoRepeat,
+      });
+    }
+    return out;
+  }
+
+  /** Locally queued composite drafts waiting on the single server slot. */
+  private getQueuedDelegationDrafts(): DelegationConsoleOrder[] {
+    return this.delegationDraftQueue.map((draft) => ({
+      orderId: `draft:${draft.kind}:${draft.baseId}`,
+      kind: draft.kind,
+      status: 'PENDING',
+      phase: '',
+      progress: 0,
+      autoRepeat: draft.autoRepeat,
+    }));
+  }
+
+  /**
+   * The "While You Were Away" briefing from the last welcome (Spec 48 §3.2).
+   * An all-zero summary with no activity reads as noise on a fresh join, so
+   * it collapses to null and the console renders its silent state.
+   */
+  private getAwayBriefing(): DelegationAwayBriefing | null {
+    const net = this.network;
+    const summary = net?.offlineSummaryView ?? null;
+    if (summary === null) return null;
+    const { regolithMinedKg, modulesBuilt, creditsEarned } = summary.totals;
+    if (
+      summary.recent.length === 0 &&
+      regolithMinedKg === 0 &&
+      modulesBuilt === 0 &&
+      creditsEarned === 0
+    ) {
+      return null;
+    }
+    return {
+      regolithMinedKg,
+      modulesBuilt,
+      creditsEarned,
+      recent: summary.recent.map((entry) => ({ ...entry })),
+    };
+  }
+
+  /**
+   * Action-deck press → wire send. The server keeps ONE open order per
+   * player, so the composite "Mine Regolith & Build Out Base" issues the
+   * MINE now and stages the BUILD in the local QUEUE; {@link onDelegationUpdated}
+   * pops it the moment this exact order COMPLETES.
+   */
+  private issueDelegationFromConsole(request: DelegationIssueRequest): void {
+    const term = this.delegationConsole;
+    const net = this.network;
+    if (net === null || net.state !== 'open') {
+      term?.setFeedback('link offline — order not queued', 'error');
+      return;
+    }
+    const baseId = request.baseId.trim();
+    if (baseId.length === 0) {
+      term?.setFeedback('select a colony first', 'error');
+      return;
+    }
+    try {
+      if (request.composite) {
+        net.delegateOrder({ kind: 'MINE_REGOLITH', baseId, autoRepeat: request.autoRepeat });
+        this.delegationDraftQueue.push({
+          kind: 'BUILD_OUT_BASE',
+          baseId,
+          autoRepeat: request.autoRepeat,
+        });
+        term?.setFeedback('⛏️ mining delegated — build queued behind it', 'ok');
+      } else {
+        net.delegateOrder({ kind: request.kind, baseId, autoRepeat: request.autoRepeat });
+        term?.setFeedback(`${request.kind} delegated`, 'ok');
+      }
+    } catch (err) {
+      term?.setFeedback(`rejected — ${(err as Error).message}`, 'error');
+      return;
+    }
+    this.refreshDelegationConsole();
+  }
+
+  /**
+   * `[✕]` on an open order. The server's DELEGATE_CANCEL terminates every
+   * open order for the player, so locally queued drafts go with them — an
+   * explicit cancel means "stop all autonomous work".
+   */
+  private cancelDelegationFromConsole(): void {
+    const net = this.network;
+    if (net !== null && net.state === 'open') {
+      net.cancelDelegation();
+    }
+    this.delegationDraftQueue.length = 0;
+    this.lastIssuedOrderId = '';
+    this.delegationConsole?.setFeedback('delegation cancelled — manual control', 'info');
+    this.refreshDelegationConsole();
+  }
+
+  /** `[Take Manual Control]` (§3.2): pause the running order in place. */
+  private takeManualControlFromConsole(): void {
+    const net = this.network;
+    if (net !== null && net.state === 'open') {
+      net.takeManualControl();
+    }
+    this.pressed.clear();
+    this.delegationConsole?.setFeedback('manual control engaged', 'ok');
+  }
+
+  /** Track the newest order id so composite drafts pop on ITS completion. */
+  private onDelegationIssued(ev: DelegationUpdatedEvent): void {
+    if (ev.delegation.playerId === this.localPlayerId) {
+      this.lastIssuedOrderId = ev.delegation.orderId;
+    }
+    this.refreshDelegationConsole();
+  }
+
+  /**
+   * Order transition: when the last-issued order COMPLETES and a composite
+   * BUILD draft waits, pop it and issue it now (the slot just freed). Any
+   * other transition just refreshes the console rows.
+   */
+  private onDelegationUpdated(ev: DelegationUpdatedEvent): void {
+    const order = ev.delegation;
+    if (
+      order.playerId === this.localPlayerId &&
+      order.status === 'COMPLETED' &&
+      order.orderId === this.lastIssuedOrderId &&
+      this.delegationDraftQueue.length > 0
+    ) {
+      const net = this.network;
+      if (net !== null && net.state === 'open') {
+        const draft = this.delegationDraftQueue.shift();
+        if (draft !== undefined) {
+          try {
+            net.delegateOrder({
+              kind: draft.kind,
+              baseId: draft.baseId,
+              autoRepeat: draft.autoRepeat,
+            });
+            this.delegationConsole?.setFeedback(`follow-up delegated — ${draft.kind}`, 'ok');
+          } catch (err) {
+            this.delegationConsole?.setFeedback(`follow-up rejected — ${(err as Error).message}`, 'error');
+          }
+        }
+      }
+    }
+    this.refreshDelegationConsole();
+  }
+
+  /**
+   * Rebuild the WorldScene's persistent colony set from NetworkClient's live
+   * registry (welcome seed + `base_updated` frames). `syncPersistentColonies`
+   * is fingerprint-diffed, so re-syncing every frame would be safe — we only
+   * do it on join + colony mutations. NullEngine-safe (pure procedural geo).
+   */
+  private syncPersistentColoniesFromNetwork(): void {
+    const net = this.network;
+    if (net === null || this.disposed) return;
+    const ownId = this.localPlayerId;
+    this.world.syncPersistentColonies(
+      net.persistentBasesView().map((base) => ({
+        baseId: base.baseId,
+        ownerId: base.ownerId,
+        name: base.name,
+        x: base.x,
+        y: base.y,
+        z: base.z,
+        isOwn: ownId.length > 0 && base.ownerId === ownId,
+        modules: base.modules.map((module) => ({
+          moduleId: module.moduleId,
+          kind: module.kind,
+          x: module.x,
+          y: module.y,
+          z: module.z,
+          yaw: module.yaw,
+        })),
+      })),
+    );
+  }
+
+  /** True while the local player has a RUNNING delegation order. */
+  private hasRunningDelegation(): boolean {
+    const net = this.network;
+    if (net === null || this.localPlayerId.length === 0) return false;
+    return net.delegationsView(this.localPlayerId).some((order) => order.status === 'RUNNING');
   }
 
   // -- Spec 46 Phase 4: avatar customizer ------------------------------------------------
@@ -5322,7 +5641,16 @@ export class ClientApp {
     while (this.moveAccumulatorMs >= this.moveInterval && budget-- > 0) {
       this.moveAccumulatorMs -= this.moveInterval;
       try {
-        net.sendMove(this.buildMoveState());
+        // Spec 48 §3.2: seamless takeover. While a delegation order is
+        // RUNNING, any manual input (held keys) stamps `manualOverride`
+        // on the MOVE frame — the server pauses the order *before* applying
+        // the position, so control hands over from the delegated spot with
+        // no teleport and the engine never fights the player.
+        if (this.hasRunningDelegation() && this.pressed.size > 0) {
+          net.sendMove({ ...this.buildMoveState(), manualOverride: true });
+        } else {
+          net.sendMove(this.buildMoveState());
+        }
       } catch (err) {
         this.log(`sendMove dropped: ${(err as Error).message}`);
         this.moveAccumulatorMs = 0;
@@ -7293,6 +7621,19 @@ export class ClientApp {
     // SET_HERALDRY (and shard peer changes) through this lane.
     net.on('heraldry_updated', (ev: HeraldryUpdatedEvent) => this.onHeraldryUpdated(ev));
 
+    // Spec 48 Phase 4: persistent-colony + delegation console lanes. Colony
+    // mutations re-hydrate the WorldScene wholesale (the frame ships the
+    // whole { base, modules } view); delegation transitions just refresh the
+    // open modal (its view-model getters read NetworkClient's live state).
+    net.on('base_updated', (_ev: BaseUpdatedEvent) => {
+      this.syncPersistentColoniesFromNetwork();
+      this.refreshDelegationConsole();
+    });
+    net.on('delegation_issued', (ev: DelegationUpdatedEvent) => this.onDelegationIssued(ev));
+    net.on('delegation_updated', (ev: DelegationUpdatedEvent) => this.onDelegationUpdated(ev));
+    net.on('delegation_cancelled', () => this.refreshDelegationConsole());
+    net.on('delegation_paused', () => this.refreshDelegationConsole());
+
     net.on('player_left', (frame) => {
       const id = typeof frame['player_id'] === 'string' ? (frame['player_id'] as string) : '';
       if (this.remotes.delete(id)) this.world.removeRemotePeerRig(id);
@@ -7372,6 +7713,13 @@ export class ClientApp {
     this.hud?.setUsername(ev.player.username, ev.player.faction);
     this.hud?.setCredits(ev.player.credits);
     this.garageCreditBalance = ev.player.credits;
+    // Spec 48 Phase 4: remember the local identity (scopes the delegation
+    // console's orders + own-colony highlighting), hydrate the shard's
+    // persistent colonies into the WorldScene, and surface the offline
+    // briefing when the player was away long enough to earn one.
+    this.localPlayerId = ev.player.id;
+    this.syncPersistentColoniesFromNetwork();
+    this.refreshDelegationConsole();
     // Spec 46 Phase 4: hydrate the local heraldry from the server (auto-
     // assigned on first JOIN, persisted thereafter) and re-skin suit + buggy.
     if (ev.heraldry !== null && ev.heraldry !== undefined) {
@@ -7401,6 +7749,9 @@ export class ClientApp {
       this.suit?.teleport(sx, sy);
     }
     this.hudSay(`welcome to the frontier, ${ev.player.username}`);
+    if (this.getAwayBriefing() !== null) {
+      this.hudSay('while you were away: production briefing ready — [O] delegation console');
+    }
   }
 
   private onWorldDelta(_ev: WorldDeltaEvent): void {

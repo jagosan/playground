@@ -890,6 +890,85 @@ export interface MaintenanceBayAssembly {
 // WorldScene
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// Spec 48 Phase 4 — persistent colony rendering view-models
+// ---------------------------------------------------------------------------
+
+/** One installed base module as the persistent-bases renderer needs it. */
+export interface PersistentColonyModuleView {
+  moduleId: string;
+  /** Module kind string (`solar_array`, `battery_vault`, …). */
+  kind: string;
+  /** World-space anchor (x/y lateral, z up) of the module. */
+  x: number;
+  y: number;
+  z: number;
+  /** Yaw in radians; deterministic per-kind default when omitted. */
+  yaw?: number;
+}
+
+/** One persistent player base (+ modules) to render in the shared world. */
+export interface PersistentColonyView {
+  baseId: string;
+  ownerId: string;
+  name: string;
+  /** World-space base anchor (x/y lateral, z up). */
+  x: number;
+  y: number;
+  z: number;
+  /** True when the local player owns this colony (amber vs neighbour beacon). */
+  isOwn?: boolean;
+  modules: readonly PersistentColonyModuleView[];
+}
+
+/** Beacon colours: own colony amber, neighbour colonies cyan. */
+export const COLONY_BEACON_OWN_COLOR: Readonly<{ r: number; g: number; b: number }> = {
+  r: 1.0,
+  g: 0.72,
+  b: 0.29,
+};
+export const COLONY_BEACON_NEIGHBOR_COLOR: Readonly<{ r: number; g: number; b: number }> = {
+  r: 0.35,
+  g: 0.9,
+  b: 1.0,
+};
+
+/** Landing-pad diameter (m) under each persistent colony. */
+export const COLONY_PAD_DIAMETER_M = 12;
+
+/**
+ * Deterministic module palette + shape per base-module kind — pure data so
+ * headless harnesses can assert the archetype without a renderer.
+ */
+export const COLONY_MODULE_STYLES: Readonly<
+  Record<string, { shape: 'box' | 'panel' | 'cylinder' | 'cone'; color: readonly number[] }>
+> = {
+  solar_array: { shape: 'panel', color: [0.16, 0.24, 0.52] },
+  battery_vault: { shape: 'box', color: [0.72, 0.78, 0.22] },
+  water_purifier: { shape: 'cylinder', color: [0.18, 0.62, 0.66] },
+  hydroponic_vat: { shape: 'box', color: [0.24, 0.66, 0.34] },
+  core_shaft: { shape: 'cylinder', color: [0.2, 0.2, 0.24] },
+  regolith_smelter: { shape: 'box', color: [0.88, 0.44, 0.12] },
+  garage_bay: { shape: 'box', color: [0.52, 0.54, 0.58] },
+  storage_hopper: { shape: 'cone', color: [0.66, 0.42, 0.28] },
+};
+
+/** Fallback style for unknown module kinds (forward-compatible render). */
+export const COLONY_MODULE_STYLE_FALLBACK: Readonly<{
+  shape: 'box' | 'panel' | 'cylinder' | 'cone';
+  color: readonly number[];
+}> = { shape: 'box', color: [0.45, 0.47, 0.5] };
+
+/** Deterministic string hash (FNV-1a, 32-bit) — module yaw variation seed. */
+export function colonyStringHash32(value: string): number {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < value.length; i += 1) {
+    hash ^= value.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return hash >>> 0;
+}
+
 export class WorldScene {
   readonly options: Required<
     Pick<
@@ -985,6 +1064,17 @@ export class WorldScene {
   private npcBots: NPCProspectorBot[] = [];
   /** Spec 47 Phase 1: live remote peer puppet rigs, keyed by network id. */
   private readonly remotePeerRigs = new Map<string, RemotePeerRig>();
+  /**
+   * Spec 48 Phase 4: persistent player colonies (bases + modules) currently
+   * rendered in the shared world, keyed by base id. Each entry owns a
+   * TransformNode root + the procedural meshes so `base_updated` re-hydration
+   * can rebuild one colony in place without touching the rest.
+   */
+  private readonly persistentColonies = new Map<string, {
+    root: TransformNode;
+    meshes: Mesh[];
+    fingerprint: string;
+  }>();
   /** Spec 25 §2.4: derelict rival-team outposts (null before build / after dispose). */
   private rivalBases: RivalBases | null = null;
   /** Spec 25 §2.4: accumulated seconds driving beacon/capacitor flicker. */
@@ -1407,6 +1497,8 @@ export class WorldScene {
 
     // Spec 47 Phase 1: tear down every live remote peer puppet rig.
     this.disposeRemotePeerRigs();
+    // Spec 48 Phase 4: persistent colony visuals die with the scene.
+    this.clearPersistentColonies();
 
     // Spec 25 §2.4: tear down the derelict rival-team outposts.
     if (this.rivalBases !== null) {
@@ -1897,6 +1989,214 @@ export class WorldScene {
       }
     }
     this.remotePeerRigs.clear();
+  }
+
+  // -- Spec 48 Phase 4: persistent player colonies (bases + modules) ----------
+
+  /**
+   * Idempotently reconcile the rendered set of persistent player colonies
+   * with the shard view (`welcome.bases` seed / `base_updated` updates).
+   * Colonies that vanished are disposed; colonies whose module set changed
+   * (fingerprint = sorted module ids + anchor) are rebuilt in place; untouched
+   * colonies are left alone so the 20 Hz loop never churns meshes.
+   *
+   * NullEngine-safe: pure procedural `MeshBuilder` geometry +
+   * `StandardMaterial` — no DOM, canvas textures, or GLB dependencies.
+   * Module anchors use the raise-never-bury ground clamp (a module row whose
+   * z sits under the terrain is lifted onto the surface, never buried).
+   */
+  syncPersistentColonies(views: readonly PersistentColonyView[]): void {
+    if (this.disposed || this.scene === null) return;
+    const wanted = new Map<string, PersistentColonyView>();
+    for (const view of views) {
+      if (typeof view.baseId !== 'string' || view.baseId.length === 0) continue;
+      wanted.set(view.baseId, view);
+    }
+    // Prune colonies the shard no longer reports.
+    for (const baseId of [...this.persistentColonies.keys()]) {
+      if (!wanted.has(baseId)) this.removePersistentColony(baseId);
+    }
+    for (const view of wanted.values()) {
+      const fingerprint = this.colonyFingerprint(view);
+      const existing = this.persistentColonies.get(view.baseId);
+      if (existing !== undefined && existing.fingerprint === fingerprint) continue;
+      if (existing !== undefined) this.removePersistentColony(view.baseId);
+      this.buildPersistentColony(view, fingerprint);
+    }
+  }
+
+  /** Base ids of every persistent colony currently rendered (copy). */
+  getPersistentColonyIds(): string[] {
+    if (this.disposed) return [];
+    return [...this.persistentColonies.keys()];
+  }
+
+  /** The procedural meshes backing one persistent colony (copy; [] unknown). */
+  getPersistentColonyMeshes(baseId: string): Mesh[] {
+    const entry = this.persistentColonies.get(baseId);
+    if (entry === undefined) return [];
+    return [...entry.meshes];
+  }
+
+  /** Dispose one persistent colony's meshes. True when one was removed. */
+  removePersistentColony(baseId: string): boolean {
+    const entry = this.persistentColonies.get(baseId);
+    if (entry === undefined) return false;
+    this.persistentColonies.delete(baseId);
+    for (const mesh of entry.meshes) {
+      try {
+        mesh.material?.dispose();
+      } catch {
+        /* already gone */
+      }
+      try {
+        mesh.dispose();
+      } catch {
+        /* already gone */
+      }
+    }
+    try {
+      entry.root.dispose();
+    } catch {
+      /* already gone */
+    }
+    return true;
+  }
+
+  /** Dispose every persistent colony (called from `dispose()`; idempotent). */
+  clearPersistentColonies(): void {
+    for (const baseId of [...this.persistentColonies.keys()]) {
+      this.removePersistentColony(baseId);
+    }
+  }
+
+  /** Cheap change-detection key: module ids + rounded anchor. */
+  private colonyFingerprint(view: PersistentColonyView): string {
+    const ids = view.modules
+      .map((m) => `${m.moduleId}:${m.kind}`)
+      .sort()
+      .join('|');
+    return `${String(view.x)},${String(view.y)},${String(view.z)}#${view.isOwn === true ? 'own' : 'nbr'}#${ids}`;
+  }
+
+  /** Build the deterministic procedural visual for one persistent colony. */
+  private buildPersistentColony(view: PersistentColonyView, fingerprint: string): void {
+    const scene = this.scene;
+    if (scene === null) return;
+    const root = new TransformNode(`colony-${view.baseId}`, scene);
+    const meshes: Mesh[] = [];
+
+    const groundSeat = Math.max(
+      Number.isFinite(view.z) ? view.z : 0,
+      this.getGroundHeightAt(view.x, view.y),
+    );
+    const anchor = worldToBabylon({ x: view.x, y: view.y, z: groundSeat });
+
+    // Landing pad: thin disc marking the colony footprint on the regolith.
+    const pad = MeshBuilder.CreateCylinder(
+      `colony-pad-${view.baseId}`,
+      { diameter: COLONY_PAD_DIAMETER_M, height: 0.15, tessellation: 40 },
+      scene,
+    );
+    const padMaterial = new StandardMaterial(`colony-pad-mat-${view.baseId}`, scene);
+    padMaterial.diffuseColor = new Color3(0.3, 0.32, 0.36);
+    padMaterial.emissiveColor = new Color3(0.04, 0.12, 0.14);
+    pad.material = padMaterial;
+    pad.position.copyFrom(anchor);
+    pad.parent = root;
+    meshes.push(pad);
+
+    // Ownership beacon on the pad rim: amber = yours, cyan = neighbour's.
+    const beaconColor =
+      view.isOwn === true ? COLONY_BEACON_OWN_COLOR : COLONY_BEACON_NEIGHBOR_COLOR;
+    const beacon = MeshBuilder.CreateSphere(
+      `colony-beacon-${view.baseId}`,
+      { diameter: 0.7, segments: 10 },
+      scene,
+    );
+    const beaconMaterial = new StandardMaterial(`colony-beacon-mat-${view.baseId}`, scene);
+    beaconMaterial.diffuseColor = new Color3(beaconColor.r, beaconColor.g, beaconColor.b);
+    beaconMaterial.emissiveColor = new Color3(
+      beaconColor.r * 0.85,
+      beaconColor.g * 0.85,
+      beaconColor.b * 0.85,
+    );
+    beacon.material = beaconMaterial;
+    const rim = worldToBabylon({
+      x: view.x + COLONY_PAD_DIAMETER_M / 2,
+      y: view.y,
+      z: groundSeat + 1.4,
+    });
+    beacon.position.copyFrom(rim);
+    beacon.parent = root;
+    meshes.push(beacon);
+
+    // One procedural module structure per installed module row.
+    for (const module of view.modules) {
+      const mesh = this.buildColonyModuleMesh(view, module, root);
+      if (mesh !== null) meshes.push(mesh);
+    }
+
+    this.persistentColonies.set(view.baseId, { root, meshes, fingerprint });
+  }
+
+  /**
+   * One module mesh: kind selects the archetype (panel/box/cylinder/cone)
+   * and palette from {@link COLONY_MODULE_STYLES}; yaw is authoritative
+   * when supplied, else a deterministic per-module-id hash angle. Raise-
+   * never-bury: the module anchor clamps to the terrain surface.
+   */
+  private buildColonyModuleMesh(
+    view: PersistentColonyView,
+    module: PersistentColonyModuleView,
+    root: TransformNode,
+  ): Mesh | null {
+    const scene = this.scene;
+    if (scene === null) return null;
+    const style = COLONY_MODULE_STYLES[module.kind] ?? COLONY_MODULE_STYLE_FALLBACK;
+    const name = `colony-mod-${view.baseId}-${module.moduleId}`;
+    let mesh: Mesh | null = null;
+    if (style.shape === 'panel') {
+      // Solar array: thin, wide, tilted toward the sun.
+      mesh = MeshBuilder.CreateBox(name, { width: 3.2, height: 0.08, depth: 2.0 }, scene);
+    } else if (style.shape === 'cylinder') {
+      mesh = MeshBuilder.CreateCylinder(
+        name,
+        { diameter: 1.5, height: 1.9, tessellation: 16 },
+        scene,
+      );
+    } else if (style.shape === 'cone') {
+      mesh = MeshBuilder.CreateCylinder(
+        name,
+        { diameterTop: 0.15, diameterBottom: 1.7, height: 1.7, tessellation: 14 },
+        scene,
+      );
+    } else {
+      mesh = MeshBuilder.CreateBox(name, { width: 1.9, height: 1.5, depth: 1.6 }, scene);
+    }
+    const material = new StandardMaterial(`${name}-mat`, scene);
+    material.diffuseColor = new Color3(style.color[0], style.color[1], style.color[2]);
+    // Slight self-illumination keeps colonies readable at dusk/away distance.
+    material.emissiveColor = new Color3(
+      style.color[0] * 0.12,
+      style.color[1] * 0.12,
+      style.color[2] * 0.12,
+    );
+    mesh.material = material;
+
+    const mx = Number.isFinite(module.x) ? module.x : view.x;
+    const my = Number.isFinite(module.y) ? module.y : view.y;
+    const moduleGround = this.getGroundHeightAt(mx, my);
+    const mz = Math.max(Number.isFinite(module.z) ? module.z : 0, moduleGround);
+    const seat = worldToBabylon({ x: mx, y: my, z: mz + (style.shape === 'panel' ? 1.0 : 0.75) });
+    mesh.position.copyFrom(seat);
+    const yaw =
+      typeof module.yaw === 'number' && Number.isFinite(module.yaw)
+        ? module.yaw
+        : (colonyStringHash32(module.moduleId) % 3600) / 1000 * Math.PI * 2;
+    mesh.rotation.y = yaw;
+    mesh.parent = root;
+    return mesh;
   }
 
   // -- Spec 46 Phase 2: procedural claim flags & base entrance banners ----------
