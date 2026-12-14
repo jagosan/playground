@@ -9,6 +9,7 @@
   },
   "include": [
     "src/server/LunarServer.ts",
+    "src/server/FrontierAgentBridge.ts",
     "src/server/InterestManager.ts",
     "src/server/OfflineBaseSimulator.ts",
     "src/network/NetworkClient.ts",
@@ -21,6 +22,7 @@
     "src/base/LifeSupportHydroponics.ts",
     "scripts/probe-spec48-phase2.ts",
     "scripts/probe-spec48-phase3.ts",
-    "scripts/smoke-spec48-persistence-and-delegation.ts"
+    "scripts/smoke-spec48-persistence-and-delegation.ts",
+    "scripts/probe-spec49-phase1.ts"
   ]
 }

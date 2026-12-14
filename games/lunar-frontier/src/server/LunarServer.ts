@@ -64,6 +64,16 @@
  * `welcome` carries the player's open `delegations` and an `offlineSummary`
  * built from `activity_logs`.
  *
+ * Spec 49 Phase 1 adds the Frontier MCP / HTTP Agent Bridge
+ * (`FrontierAgentBridge`): a scoped, rate-limited JSON-RPC 2.0/MCP tool
+ * surface (`scan_veins`, `move_to`, `mine`, `build_module`, `trade`,
+ * `get_status`) mounted at `POST /agent/mcp` (+ `GET /agent/tools`),
+ * authenticated per player/agent token. The `welcome` frame now carries an
+ * `agent_token` (HMAC, domain-separated from the WS session token, 24 h
+ * TTL) that AX `Task` sandboxes present as a bearer credential; every tool
+ * routes back through this server's authoritative claim/vein/economy
+ * ledgers, so agents can neither cheat physics nor cross player scope.
+ *
  * A 20 Hz tick broadcasts per-player *delta* state — only the fields that
  * changed since the previous tick — to every connected client. Players,
  * claims, and resource ledgers persist through DatabaseManager ('../database').
@@ -120,8 +130,10 @@ import {
 import {
   AvatarDelegationEngine,
   CARGO_LOAD_CAPS,
+  DEFAULT_MODULE_BUILD_COST,
   DELEGATION_HOPPER_REGOLITH_CAPACITY_KG,
   DELEGATION_MAX_TARGET_KG,
+  DELEGATION_MODULE_BUILD_COSTS,
   type DelegationBlueprint,
   type DelegationCargo,
   type DelegationEngineEvent,
@@ -130,6 +142,19 @@ import {
   type DelegationOrderSnapshot,
   type DelegationWorldServices,
 } from './AvatarDelegationEngine';
+import {
+  AGENT_BRIDGE_PATH,
+  AGENT_MCP_PROTOCOL_VERSION,
+  AGENT_MCP_SERVER_NAME,
+  AGENT_MCP_SERVER_VERSION,
+  AGENT_RPC,
+  AGENT_TOOLS_PATH,
+  FrontierAgentBridge,
+  extractBearerToken,
+  httpStatusForRpc,
+  type AgentJsonRpcOutbound,
+  type AgentWorldServices,
+} from './FrontierAgentBridge';
 
 // ---------------------------------------------------------------------------
 // Domain types
@@ -252,6 +277,32 @@ export interface LunarServerOptions {
   baseSimIntervalSeconds?: number;
   /** Spec 48 Phase 2: cap on one bounded restart catch-up per base (s; default 7 days). */
   baseSimMaxCatchupSeconds?: number;
+  /**
+   * Spec 49 Phase 1: the Frontier MCP / HTTP Agent Bridge. `true` (or an
+   * object without `enabled: false`) mounts the scoped JSON-RPC tool surface
+   * at `POST /agent/mcp` + `GET /agent/tools`; the default is enabled unless
+   * `LUNAR_AGENT_BRIDGE` is `0`/`false`/`off`. Pass tuning knobs (token TTL,
+   * rate budget, step/mine/trade caps) through the object form.
+   */
+  agentBridge?: boolean | AgentBridgeTuning;
+}
+
+/** Spec 49 Phase 1: tunables for the agent bridge (all optional). */
+export interface AgentBridgeTuning {
+  /** Explicit disable (default: enabled). */
+  enabled?: boolean;
+  /** Agent-token lifetime in ms (default 24 h). */
+  tokenTtlMs?: number;
+  /** Per-player rate-bucket burst size. */
+  rateBurst?: number;
+  /** Per-player rate-bucket refill (tokens/s). */
+  rateRefillPerSecond?: number;
+  /** `move_to` horizontal step cap in metres (anti-teleport). */
+  moveMaxStepM?: number;
+  /** `mine` per-call amount cap in kg. */
+  mineMaxKg?: number;
+  /** `trade` per-order amount cap in kg. */
+  tradeMaxKg?: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -580,6 +631,25 @@ function asVec3(value: unknown): [number, number, number] | undefined {
 }
 
 /** Map a `TradeError.code` onto the wire-level error code clients switch on. */
+/**
+ * Spec 49 Phase 1: resolves the `agentBridge` option (boolean | tuning
+ * object | absent) into a tuning object, or `null` when the bridge is
+ * disabled. Absent option falls back to the `LUNAR_AGENT_BRIDGE` env flag
+ * (`0`/`false`/`off` disables; anything else leaves it enabled).
+ */
+function normalizeAgentBridgeTuning(
+  option: LunarServerOptions['agentBridge'],
+): AgentBridgeTuning | null {
+  if (option === false) return null;
+  if (option === true) return {};
+  if (option !== undefined && typeof option === 'object') {
+    return option.enabled === false ? null : option;
+  }
+  const env = process.env.LUNAR_AGENT_BRIDGE?.trim().toLowerCase();
+  if (env === '0' || env === 'false' || env === 'off') return null;
+  return {};
+}
+
 function tradeErrorCode(err: unknown): string {
   if (err instanceof TradeError) {
     switch (err.code) {
@@ -732,6 +802,14 @@ export class LunarServer {
    * `delegation_updated` frames.
    */
   public readonly delegation: AvatarDelegationEngine;
+  /**
+   * Spec 49 Phase 1: the Frontier MCP / HTTP Agent Bridge — a scoped,
+   * rate-limited JSON-RPC 2.0 tool surface (`scan_veins`, `move_to`, `mine`,
+   * `build_module`, `trade`, `get_status`) mounted at `POST /agent/mcp` +
+   * `GET /agent/tools` and authenticated per player/agent token. `null` when
+   * the bridge is disabled (`agentBridge: false` or `LUNAR_AGENT_BRIDGE=0`).
+   */
+  public readonly agentBridge: FrontierAgentBridge | null;
   /** Wall-clock ms of the most recent completed tick (0 before first tick). */
   private lastTickAt = 0;
   /** Wall-clock ms of the most recent delegation integration step. */
@@ -807,6 +885,43 @@ export class LunarServer {
     this.delegation = new AvatarDelegationEngine(this.buildDelegationServices(), {
       onEvent: (event) => this.handleDelegationEvent(event),
     });
+
+    // Spec 49 Phase 1: Frontier MCP / HTTP Agent Bridge. Token signing
+    // reuses the shard session secret but the bridge verifier is
+    // domain-separated (`agent-v1:`), so WS session tokens can never be
+    // replayed against the agent surface — and vice versa. Every tool
+    // routes through the structural services below, i.e. the same
+    // authoritative claim/vein/economy ledgers the WS handlers use.
+    const agentTuning = normalizeAgentBridgeTuning(options.agentBridge);
+    this.agentBridge =
+      agentTuning === null
+        ? null
+        : new FrontierAgentBridge(this.buildAgentServices(), {
+            secret: process.env.LUNAR_AGENT_SECRET ?? this.sessionSecretString,
+            resourcePrices: RESOURCE_PRICES,
+            resourceTypes: RESOURCE_TYPES,
+            moduleKinds: BASE_MODULE_KINDS,
+            moduleBuildCosts: DELEGATION_MODULE_BUILD_COSTS,
+            defaultModuleBuildCost: DEFAULT_MODULE_BUILD_COST,
+            ...(agentTuning.tokenTtlMs !== undefined
+              ? { tokenTtlMs: agentTuning.tokenTtlMs }
+              : {}),
+            ...(agentTuning.rateBurst !== undefined
+              ? { rateBurst: agentTuning.rateBurst }
+              : {}),
+            ...(agentTuning.rateRefillPerSecond !== undefined
+              ? { rateRefillPerSecond: agentTuning.rateRefillPerSecond }
+              : {}),
+            ...(agentTuning.moveMaxStepM !== undefined
+              ? { moveMaxStepM: agentTuning.moveMaxStepM }
+              : {}),
+            ...(agentTuning.mineMaxKg !== undefined
+              ? { mineMaxKg: agentTuning.mineMaxKg }
+              : {}),
+            ...(agentTuning.tradeMaxKg !== undefined
+              ? { tradeMaxKg: agentTuning.tradeMaxKg }
+              : {}),
+          });
 
     this.app = Fastify({ logger: options.logger ?? false });
     this.registerRoutes();
@@ -986,6 +1101,57 @@ export class LunarServer {
     this.app.get('/api/market', async () =>
       this.timedDb(async () => this.market.getMarketSnapshot()),
     );
+
+    // Spec 49 Phase 1: mount the Frontier MCP / HTTP Agent Bridge surface.
+    if (this.agentBridge !== null) this.registerAgentRoutes();
+  }
+
+  /**
+   * Spec 49 Phase 1: mounts the agent bridge HTTP surface —
+   * `GET  /agent/tools` (public tool manifest) and
+   * `POST /agent/mcp` (JSON-RPC 2.0 dispatch; one frame or a batch).
+   * Auth is per player/agent token: `Authorization: Bearer <agent_token>`
+   * (the token minted in `welcome`), with `params.token` accepted as the
+   * headless-test seam. HTTP status mirrors the JSON-RPC failure class
+   * (401 unauthorized, 429 rate-limited, 400 malformed); world rejections
+   * stay in-band at 200 per JSON-RPC semantics.
+   */
+  private registerAgentRoutes(): void {
+    const bridge = this.agentBridge;
+    if (bridge === null) return;
+
+    this.app.get(AGENT_TOOLS_PATH, async () => ({
+      server: AGENT_MCP_SERVER_NAME,
+      version: AGENT_MCP_SERVER_VERSION,
+      protocol_version: AGENT_MCP_PROTOCOL_VERSION,
+      tools: bridge.toolManifest(),
+    }));
+
+    this.app.post(AGENT_BRIDGE_PATH, async (request, reply) => {
+      const bearer = extractBearerToken(request.headers);
+      if (request.body === undefined || request.body === null) {
+        const rejected: AgentJsonRpcOutbound = {
+          jsonrpc: '2.0',
+          id: null,
+          error: {
+            code: AGENT_RPC.INVALID_REQUEST,
+            message: 'request body must be a JSON-RPC 2.0 object (or batch)',
+          },
+        };
+        return reply.code(httpStatusForRpc(rejected)).send(rejected);
+      }
+      const outbound = await bridge.handleRpc(request.body, bearer);
+      const envelopes = Array.isArray(outbound) ? outbound : [outbound];
+      let status = 200;
+      for (const envelope of envelopes) {
+        const code = httpStatusForRpc(envelope);
+        if (code !== 200) {
+          status = code;
+          break;
+        }
+      }
+      return reply.code(status).send(outbound);
+    });
   }
 
   // -- WebSocket plumbing --------------------------------------------------------
@@ -1305,6 +1471,12 @@ export class LunarServer {
     // a socket drop without losing its position.
     const sessionToken = createSessionToken(this.sessionSecretString, player.id);
 
+    // Spec 49 Phase 1: mint the scoped per-player agent credential (when
+    // the Frontier bridge is mounted) for the welcome frame below.
+    const bridgeCred = this.agentBridge;
+    const mintedCred = bridgeCred === null ? '' : bridgeCred.createToken(player.id);
+    const mintedCredExpiry = bridgeCred === null ? 0 : bridgeCred.tokenExpiryMs();
+
     this.send(ws, {
       type: 'welcome',
       player: {
@@ -1319,6 +1491,16 @@ export class LunarServer {
       heraldry,
       // Spec 47 Phase 2: session resume credential + authoritative world.
       session_token: sessionToken,
+      // Spec 49 Phase 1: scoped per-player agent credential minted by the
+      // Frontier bridge — AX Task sandboxes present it as
+      // `Authorization: Bearer <agent_token>` against `POST /agent/mcp`.
+      // Absent when the bridge is disabled.
+      ...(bridgeCred !== null
+        ? {
+            agent_token: mintedCred,
+            agent_token_expires_at: mintedCredExpiry,
+          }
+        : {}),
       veins: this.veinList(),
       waypoints: this.activeWaypoints(),
       resources:
@@ -2090,6 +2272,210 @@ export class LunarServer {
       ledgerExtraction: (playerId, resourceId, kg) =>
         this.ledgerDelegatedExtraction(playerId, resourceId, kg),
       listActiveOrders: () => this.db.listDelegatedOrders(undefined, 'RUNNING'),
+    };
+  }
+
+  /**
+   * Spec 49 Phase 1: structural authoritative world services the Frontier
+   * agent bridge drives. Every mutation routes through the same
+   * claim/vein/ledger/economy paths the WS handlers use (`creditExtraction`
+   * is atomic, claims are re-resolved server-side, market fills commit
+   * through `MarketEngine`), so an external AX Task sandbox can neither
+   * cheat physics nor cross player scope. Synchronous members are in-memory
+   * registry lookups; SQLite-backed ones are async — headless probes can
+   * inject an in-memory fake against the same contract.
+   */
+  private buildAgentServices(): AgentWorldServices {
+    return {
+      getPlayer: async (playerId) => {
+        const row = await this.timedDb(() => this.db.getPlayer(playerId));
+        if (row === undefined) return null;
+        return { playerId: row.id, username: row.username, credits: row.credits };
+      },
+      getLiveState: (playerId) => {
+        const state = this.states.get(playerId);
+        if (state === undefined) return null;
+        return {
+          playerId: state.playerId,
+          x: state.x,
+          y: state.y,
+          z: state.z,
+          mode: state.mode,
+        };
+      },
+      getInventory: async (playerId) => this.timedDb(() => this.db.getInventory(playerId)),
+      listVeins: () =>
+        [...this.veins.values()].map((v) => ({
+          id: v.id,
+          resource: v.resource,
+          x: v.x,
+          y: v.y,
+          z: v.z,
+          capacity: v.capacity,
+          remaining: v.remaining,
+        })),
+      extractVein: (veinId, kg) => {
+        const vein = this.veins.get(veinId);
+        if (vein === undefined) return { extracted: 0, vein: null };
+        const requested = Number.isFinite(kg) ? Math.max(0, kg) : 0;
+        const amount = Math.min(requested, vein.remaining);
+        vein.remaining = Math.max(0, vein.remaining - amount);
+        // Same durable fan-out as the WS MINE path.
+        this.broadcastDurable({ type: 'vein_updated', vein: { ...vein } });
+        return {
+          extracted: amount,
+          vein: {
+            id: vein.id,
+            resource: vein.resource,
+            x: vein.x,
+            y: vein.y,
+            z: vein.z,
+            capacity: vein.capacity,
+            remaining: vein.remaining,
+          },
+        };
+      },
+      claimsAt: async (x, y) => {
+        const rows = await this.timedDb(() => this.db.claimsContaining(x, y));
+        return rows.map((c) => ({
+          playerId: c.player_id,
+          status: c.status,
+          kind: c.claim_type,
+        }));
+      },
+      creditExtraction: async (playerId, resource, kg, earnedCredits) => {
+        // One atomic unit of work (identical to handleMine): physical
+        // stock, its tradable mirror, and the bounty all land or none do.
+        const commodity = MarketEngine.commodityForLegacyResource(resource);
+        await this.timedDb(() =>
+          this.db.creditExtraction(
+            playerId,
+            { [resource as ResourceType]: kg },
+            earnedCredits,
+            commodity === undefined ? {} : { [commodity]: kg },
+          ),
+        );
+        const committedRow = await this.db.getPlayer(playerId);
+        const committed = committedRow === undefined ? 0 : committedRow.credits;
+        const state = this.states.get(playerId);
+        if (state !== undefined) state.credits = committed;
+        return committed;
+      },
+      movePlayer: (playerId, x, y, z, mode) => {
+        const state = this.states.get(playerId);
+        if (state === undefined) return false;
+        // Agent moves land with zero velocity (the 20 Hz delta tick
+        // republishes the new position on the shared feed; peers see the
+        // avatar move — no teleport beyond the bridge's step cap).
+        state.x = x;
+        state.y = y;
+        state.z = z;
+        state.vx = 0;
+        state.vy = 0;
+        state.vz = 0;
+        state.mode = mode;
+        this.interest.move(playerId, x, y);
+        return true;
+      },
+      getBasesForPlayer: async (playerId) => {
+        const rows = await this.timedDb(() => this.db.listBasesByOwner(playerId));
+        return rows.map((b) => ({
+          baseId: b.base_id,
+          ownerId: b.owner_id,
+          name: b.name,
+          x: b.x,
+          y: b.y,
+          z: b.z,
+        }));
+      },
+      getBase: async (baseId) => {
+        const row = await this.timedDb(() => this.db.getBase(baseId));
+        if (row === undefined) return null;
+        return {
+          baseId: row.base_id,
+          ownerId: row.owner_id,
+          name: row.name,
+          x: row.x,
+          y: row.y,
+          z: row.z,
+        };
+      },
+      consumeBuildResources: (baseId, playerId, solidsKg, credits) =>
+        this.consumeDelegatedBuildResources(baseId, playerId, solidsKg, credits),
+      installModule: async (baseId, kind, x, y, z) => {
+        if (!BASE_MODULE_KINDS.includes(kind as BaseModuleKind)) {
+          return { ok: false, moduleId: null, reason: 'invalid_module_kind' };
+        }
+        const moduleId = `mod-${randomUUID()}`;
+        try {
+          await this.db.createBaseModule({
+            module_id: moduleId,
+            base_id: baseId,
+            kind: kind as BaseModuleKind,
+            tier: 1,
+            x,
+            y,
+            z,
+            yaw: 0,
+            state_json: '{}',
+            last_sim_ts: Date.now(),
+          });
+        } catch (err) {
+          return { ok: false, moduleId: null, reason: (err as Error).message };
+        }
+        // Colony shape changed: durable `base_updated` re-sync (same as the
+        // delegated blueprint installer).
+        await this.broadcastBaseUpdated(baseId);
+        return { ok: true, moduleId };
+      },
+      executeTrade: async (playerId, commodity, amount, isBuy) => {
+        const normalized = MarketEngine.normalizeCommodity(commodity);
+        if (normalized === undefined) {
+          return {
+            ok: false,
+            code: 'unknown_commodity',
+            message: `commodity must name a tradable resource (${commodity})`,
+          };
+        }
+        try {
+          const fill = await this.market.executeTrade(
+            playerId,
+            normalized,
+            amount,
+            isBuy,
+            this.db,
+          );
+          // Trust the DB's committed balance as the post-trade truth.
+          const committedRow = await this.db.getPlayer(playerId);
+          const state = this.states.get(playerId);
+          if (committedRow !== undefined && state !== undefined) {
+            state.credits = committedRow.credits;
+          }
+          return {
+            ok: true,
+            fill: {
+              tradeId: fill.tradeId,
+              commodity: fill.commodity,
+              amount: fill.amount,
+              isBuy,
+              unitPrice: fill.unitPrice,
+              totalCredits: fill.totalCredits,
+              newBalance: fill.newBalance,
+            },
+          };
+        } catch (err) {
+          return { ok: false, code: tradeErrorCode(err), message: (err as Error).message };
+        }
+      },
+      listOpenOrders: async (playerId) => {
+        const rows = await this.timedDb(() => this.db.listDelegatedOrders(playerId));
+        return rows
+          .filter(
+            (o) =>
+              o.status === 'PENDING' || o.status === 'RUNNING' || o.status === 'PAUSED',
+          )
+          .map((o) => ({ orderId: o.order_id, kind: o.kind, status: o.status }));
+      },
     };
   }
 

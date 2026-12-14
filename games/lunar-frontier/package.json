@@ -52,6 +52,7 @@
     "smoke:spec48:phase3": "npx tsx scripts/probe-spec48-phase3.ts",
     "smoke:spec48:phase4": "npx tsx scripts/probe-spec48-phase4.ts",
     "smoke:spec48": "npx tsx scripts/smoke-spec48-persistence-and-delegation.ts",
+    "smoke:spec49:phase1": "npx tsx scripts/probe-spec49-phase1.ts",
     "lunar:smoke:cleanup": "npx tsx scripts/smoke-general-cleanup.ts",
     "verify:surface": "npx tsx tests/verify-surface-rendering.ts",
     "typecheck:server": "tsc -p tsconfig.server.json"
