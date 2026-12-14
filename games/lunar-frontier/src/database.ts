@@ -145,6 +145,168 @@ export interface PlayerHeraldryUpsert {
   updated_at?: number;
 }
 
+// ---------------------------------------------------------------------------
+// Spec 48 Phase 1 — persistent bases, modules, delegated orders, activity log
+// ---------------------------------------------------------------------------
+
+/**
+ * One persistent player base. Bases survive sessions: the row is the
+ * authoritative record the 20 Hz shard and the (Phase 2) offline simulator
+ * both read from, so a colony stays in place while its owner is logged out.
+ */
+export interface PlayerBaseRow {
+  base_id: string;
+  owner_id: string;
+  name: string;
+  x: number;
+  y: number;
+  z: number;
+  /** Surface claim the base sits on, when claimed. */
+  claim_id: string | null;
+  /** Optional base banner/heraldry JSON blob (client-rendered). */
+  heraldry_json: string | null;
+  /** Epoch millis. */
+  created_at: number;
+}
+
+/** Every module kind a base can host (Spec 48 §2.1). */
+export type BaseModuleKind =
+  | 'solar_array'
+  | 'battery_vault'
+  | 'water_purifier'
+  | 'hydroponic_vat'
+  | 'core_shaft'
+  | 'regolith_smelter'
+  | 'garage_bay'
+  | 'storage_hopper';
+
+/** One installed base module (solar array, battery vault, purifier, …). */
+export interface BaseModuleRow {
+  module_id: string;
+  base_id: string;
+  kind: BaseModuleKind;
+  tier: number;
+  x: number;
+  y: number;
+  z: number;
+  /** Yaw in radians (world space). */
+  yaw: number;
+  /** Kind-specific simulator state as a JSON object (Phase 2 owns the shape). */
+  state_json: string;
+  /** Epoch millis of the last simulator integration pass. */
+  last_sim_ts: number;
+}
+
+/** Declarative order primitives (Spec 48 §3.1); the engine lands in Phase 3. */
+export type DelegatedOrderKind =
+  | 'MINE_REGOLITH'
+  | 'BUILD_OUT_BASE'
+  | 'HAUL_TO_TRADING_POST'
+  | 'MAINTAIN_BASE';
+
+/** Lifecycle states of a delegated order. */
+export type DelegatedOrderStatus =
+  | 'PENDING'
+  | 'RUNNING'
+  | 'PAUSED'
+  | 'COMPLETED'
+  | 'CANCELLED';
+
+/** One player-issued delegation order (avatar or owned utility rover). */
+export interface DelegatedOrderRow {
+  order_id: string;
+  player_id: string;
+  /** Executing unit: the owner's avatar or an owned rover id ('' = avatar). */
+  unit_id: string;
+  kind: DelegatedOrderKind;
+  /** Order parameters as a JSON object. */
+  params_json: string;
+  status: DelegatedOrderStatus;
+  /** Completion fraction in [0, 1]. */
+  progress: number;
+  created_at: number;
+  updated_at: number;
+}
+
+/** One "While You Were Away" / colony telemetry event (Spec 48 §2.1). */
+export interface ActivityLogRow {
+  /** AUTOINCREMENT primary key. */
+  id: number;
+  player_id: string;
+  base_id: string;
+  event_type: string;
+  summary: string;
+  /** Structured delta as a JSON object. */
+  delta_json: string;
+  /** Epoch millis. */
+  ts: number;
+}
+
+/** Payload for {@link DatabaseManager.createBase}. */
+export interface NewPlayerBase {
+  base_id: string;
+  owner_id: string;
+  name: string;
+  x: number;
+  y: number;
+  z: number;
+  claim_id?: string | null;
+  heraldry_json?: string | null;
+  /** Epoch millis; defaults to `Date.now()` at write time. */
+  created_at?: number;
+}
+
+/** Payload for {@link DatabaseManager.createBaseModule}. */
+export interface NewBaseModule {
+  module_id: string;
+  base_id: string;
+  kind: BaseModuleKind;
+  tier: number;
+  x: number;
+  y: number;
+  z: number;
+  /** Radians; defaults to 0. */
+  yaw?: number;
+  /** Defaults to `'{}'`. */
+  state_json?: string;
+  /** Epoch millis; defaults to `Date.now()` at write time. */
+  last_sim_ts?: number;
+}
+
+/** Payload for {@link DatabaseManager.createDelegatedOrder}. */
+export interface NewDelegatedOrder {
+  order_id: string;
+  player_id: string;
+  /** Defaults to `''` (the owner's avatar executes). */
+  unit_id?: string;
+  kind: DelegatedOrderKind;
+  /** Defaults to `'{}'`. */
+  params_json?: string;
+  /** Defaults to `'PENDING'`. */
+  status?: DelegatedOrderStatus;
+  /** Defaults to 0. */
+  progress?: number;
+  created_at?: number;
+  updated_at?: number;
+}
+
+/** Payload for {@link DatabaseManager.appendActivityLog}. */
+export interface NewActivityLog {
+  player_id: string;
+  base_id: string;
+  event_type: string;
+  summary: string;
+  /** Defaults to `'{}'`. */
+  delta_json?: string;
+  /** Epoch millis; defaults to `Date.now()` at write time. */
+  ts?: number;
+}
+
+/** Partial update bags for the Spec 48 tables. */
+export type PlayerBaseUpdate = Partial<Omit<PlayerBaseRow, 'base_id' | 'owner_id'>>;
+export type BaseModuleUpdate = Partial<Omit<BaseModuleRow, 'module_id' | 'base_id'>>;
+export type DelegatedOrderUpdate = Partial<Omit<DelegatedOrderRow, 'order_id' | 'player_id'>>;
+
 /** Why `recordTrade` refused a commit. */
 export type TradeErrorCode =
   | 'bad_trade'
@@ -251,6 +413,11 @@ const COLUMNS: Record<string, readonly string[]> = {
   market_reserves: ['commodity', 'baseline_reserve', 'reserve', 'updated_at'],
   rail_tracks: ['id', 'built_by', 'x0', 'y0', 'z0', 'x1', 'y1', 'z1', 'length', 'gauge', 'status', 'built_at'],
   player_heraldry: ['player_id', 'palette_id', 'logo_id', 'custom_json', 'updated_at'],
+  // Spec 48 Phase 1 — persistent bases, modules, delegated orders, activity.
+  player_bases: ['base_id', 'owner_id', 'name', 'x', 'y', 'z', 'claim_id', 'heraldry_json', 'created_at'],
+  base_modules: ['module_id', 'base_id', 'kind', 'tier', 'x', 'y', 'z', 'yaw', 'state_json', 'last_sim_ts'],
+  delegated_orders: ['order_id', 'player_id', 'unit_id', 'kind', 'params_json', 'status', 'progress', 'created_at', 'updated_at'],
+  activity_logs: ['id', 'player_id', 'base_id', 'event_type', 'summary', 'delta_json', 'ts'],
 };
 
 /** SQLite comparison operators whitelisted for generic queries. */
@@ -449,6 +616,63 @@ export class DatabaseManager {
           custom_json TEXT,
           updated_at INTEGER
         );
+
+        /* Spec 48 Phase 1 — persistent player bases: every colony stays in
+           the authoritative world database across sessions, visible to all
+           players on the shard even while its owner is offline. */
+        CREATE TABLE IF NOT EXISTS player_bases (
+          base_id TEXT PRIMARY KEY,
+          owner_id TEXT NOT NULL,
+          name TEXT NOT NULL,
+          x REAL,
+          y REAL,
+          z REAL,
+          claim_id TEXT,
+          heraldry_json TEXT,
+          created_at INTEGER
+        );
+
+        /* Spec 48 Phase 1 — installed base modules (solar arrays, battery
+           vaults, purifiers, vats, shafts, smelters, garages, hoppers).
+           The last_sim_ts column drives the Phase 2 offline catch-up pass. */
+        CREATE TABLE IF NOT EXISTS base_modules (
+          module_id TEXT PRIMARY KEY,
+          base_id TEXT NOT NULL,
+          kind TEXT NOT NULL,
+          tier INTEGER,
+          x REAL,
+          y REAL,
+          z REAL,
+          yaw REAL,
+          state_json TEXT,
+          last_sim_ts INTEGER
+        );
+
+        /* Spec 48 Phase 1 — player-issued delegation orders (avatar or owned
+           utility rover); the Phase 3 engine advances status + progress. */
+        CREATE TABLE IF NOT EXISTS delegated_orders (
+          order_id TEXT PRIMARY KEY,
+          player_id TEXT NOT NULL,
+          unit_id TEXT,
+          kind TEXT NOT NULL,
+          params_json TEXT,
+          status TEXT NOT NULL,
+          progress REAL,
+          created_at INTEGER,
+          updated_at INTEGER
+        );
+
+        /* Spec 48 Phase 1 — colony telemetry feed powering the "While You
+           Were Away" briefing modal on login. Append-only. */
+        CREATE TABLE IF NOT EXISTS activity_logs (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          player_id TEXT,
+          base_id TEXT,
+          event_type TEXT,
+          summary TEXT,
+          delta_json TEXT,
+          ts INTEGER
+        );
       `);
 
       // Hot paths: per-player lookups, ownership joins, market history.
@@ -461,6 +685,14 @@ export class DatabaseManager {
         CREATE INDEX IF NOT EXISTS idx_inventory_player ON inventory (player_id);
         CREATE INDEX IF NOT EXISTS idx_rail_built_by ON rail_tracks (built_by);
         CREATE INDEX IF NOT EXISTS idx_rail_status ON rail_tracks (status);
+        /* Spec 48 Phase 1 — base ownership lookups, module joins by base,
+           delegation queues by player/status, activity feed by player/base. */
+        CREATE INDEX IF NOT EXISTS idx_bases_owner ON player_bases (owner_id);
+        CREATE INDEX IF NOT EXISTS idx_base_modules_base ON base_modules (base_id);
+        CREATE INDEX IF NOT EXISTS idx_delegated_orders_player ON delegated_orders (player_id);
+        CREATE INDEX IF NOT EXISTS idx_delegated_orders_status ON delegated_orders (status);
+        CREATE INDEX IF NOT EXISTS idx_activity_logs_player ON activity_logs (player_id, ts);
+        CREATE INDEX IF NOT EXISTS idx_activity_logs_base ON activity_logs (base_id, ts);
       `);
 
       // Spec 39 Phase 1 — per-player base power grid shard: stored energy
@@ -677,6 +909,16 @@ export class DatabaseManager {
       await this.run('DELETE FROM inventory WHERE player_id = ?', [id]);
       await this.run('DELETE FROM rail_tracks WHERE built_by = ?', [id]);
       await this.run('DELETE FROM player_heraldry WHERE player_id = ?', [id]);
+      // Spec 48 Phase 1: a departing player takes their colony with them —
+      // modules first (they key off base_id), then the bases themselves,
+      // then delegation orders and the activity feed.
+      await this.run(
+        `DELETE FROM base_modules WHERE base_id IN (SELECT base_id FROM player_bases WHERE owner_id = ?)`,
+        [id],
+      );
+      await this.run('DELETE FROM player_bases WHERE owner_id = ?', [id]);
+      await this.run('DELETE FROM delegated_orders WHERE player_id = ?', [id]);
+      await this.run('DELETE FROM activity_logs WHERE player_id = ?', [id]);
       await this.run('DELETE FROM transactions WHERE buyer_id = ? OR seller_id = ?', [id, id]);
       const { changes } = await this.run('DELETE FROM players WHERE id = ?', [id]);
       return changes;
@@ -1331,6 +1573,223 @@ export class DatabaseManager {
     return changes;
   }
 
+  // -- persistent bases & modules (Spec 48 Phase 1) ----------------------------------
+
+  /**
+   * Registers one persistent player base. The row is the authoritative
+   * record: it survives sessions and is read by every joining client's
+   * `welcome` frame and by the Phase 2 offline simulator.
+   */
+  async createBase(input: NewPlayerBase): Promise<PlayerBaseRow> {
+    const row: PlayerBaseRow = {
+      base_id: input.base_id,
+      owner_id: input.owner_id,
+      name: input.name,
+      x: input.x,
+      y: input.y,
+      z: input.z,
+      claim_id: input.claim_id ?? null,
+      heraldry_json: input.heraldry_json ?? null,
+      created_at: input.created_at ?? Date.now(),
+    };
+    await this.run(
+      `INSERT INTO player_bases (base_id, owner_id, name, x, y, z, claim_id, heraldry_json, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [row.base_id, row.owner_id, row.name, row.x, row.y, row.z, row.claim_id, row.heraldry_json, row.created_at],
+    );
+    return row;
+  }
+
+  getBase(baseId: string): Promise<PlayerBaseRow | undefined> {
+    return this.get<PlayerBaseRow>('SELECT * FROM player_bases WHERE base_id = ?', [baseId]);
+  }
+
+  /** Every persistent base on the shard, oldest first (welcome sync). */
+  listBases(): Promise<PlayerBaseRow[]> {
+    return this.all<PlayerBaseRow>('SELECT * FROM player_bases ORDER BY created_at, base_id');
+  }
+
+  listBasesByOwner(ownerId: string): Promise<PlayerBaseRow[]> {
+    return this.all<PlayerBaseRow>(
+      'SELECT * FROM player_bases WHERE owner_id = ? ORDER BY created_at, base_id',
+      [ownerId],
+    );
+  }
+
+  async updateBase(baseId: string, updates: PlayerBaseUpdate): Promise<number> {
+    const { cols, values } = sanitize('player_bases', updates as Record<string, unknown>);
+    const setClause = cols.map((c) => `${c} = ?`).join(', ');
+    const { changes } = await this.run(
+      `UPDATE player_bases SET ${setClause} WHERE base_id = ?`,
+      [...values, baseId],
+    );
+    return changes;
+  }
+
+  /** Deletes a base and every module installed on it, atomically. */
+  async deleteBase(baseId: string): Promise<number> {
+    return this.withTransaction(async () => {
+      await this.run('DELETE FROM base_modules WHERE base_id = ?', [baseId]);
+      const { changes } = await this.run('DELETE FROM player_bases WHERE base_id = ?', [baseId]);
+      return changes;
+    });
+  }
+
+  /** Installs one module on a base (solar array, battery vault, purifier…). */
+  async createBaseModule(input: NewBaseModule): Promise<BaseModuleRow> {
+    const row: BaseModuleRow = {
+      module_id: input.module_id,
+      base_id: input.base_id,
+      kind: input.kind,
+      tier: input.tier,
+      x: input.x,
+      y: input.y,
+      z: input.z,
+      yaw: input.yaw ?? 0,
+      state_json: input.state_json ?? '{}',
+      last_sim_ts: input.last_sim_ts ?? Date.now(),
+    };
+    await this.run(
+      `INSERT INTO base_modules (module_id, base_id, kind, tier, x, y, z, yaw, state_json, last_sim_ts)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [row.module_id, row.base_id, row.kind, row.tier, row.x, row.y, row.z, row.yaw, row.state_json, row.last_sim_ts],
+    );
+    return row;
+  }
+
+  getBaseModule(moduleId: string): Promise<BaseModuleRow | undefined> {
+    return this.get<BaseModuleRow>('SELECT * FROM base_modules WHERE module_id = ?', [moduleId]);
+  }
+
+  /** Modules of one base (ordered by id), or every module when unscoped. */
+  listBaseModules(baseId?: string): Promise<BaseModuleRow[]> {
+    return baseId === undefined
+      ? this.all<BaseModuleRow>('SELECT * FROM base_modules ORDER BY base_id, module_id')
+      : this.all<BaseModuleRow>(
+          'SELECT * FROM base_modules WHERE base_id = ? ORDER BY module_id',
+          [baseId],
+        );
+  }
+
+  async updateBaseModule(moduleId: string, updates: BaseModuleUpdate): Promise<number> {
+    const { cols, values } = sanitize('base_modules', updates as Record<string, unknown>);
+    const setClause = cols.map((c) => `${c} = ?`).join(', ');
+    const { changes } = await this.run(
+      `UPDATE base_modules SET ${setClause} WHERE module_id = ?`,
+      [...values, moduleId],
+    );
+    return changes;
+  }
+
+  async deleteBaseModule(moduleId: string): Promise<number> {
+    const { changes } = await this.run('DELETE FROM base_modules WHERE module_id = ?', [moduleId]);
+    return changes;
+  }
+
+  // -- delegated orders & activity log (Spec 48 Phase 1) -------------------------------
+
+  /**
+   * Queues one delegation order. Defaults: `status` PENDING, `progress` 0,
+   * `unit_id` '' (the owner's avatar executes). The Phase 3 engine owns
+   * status/progress transitions; this method is pure persistence.
+   */
+  async createDelegatedOrder(input: NewDelegatedOrder): Promise<DelegatedOrderRow> {
+    const ts = Date.now();
+    const row: DelegatedOrderRow = {
+      order_id: input.order_id,
+      player_id: input.player_id,
+      unit_id: input.unit_id ?? '',
+      kind: input.kind,
+      params_json: input.params_json ?? '{}',
+      status: input.status ?? 'PENDING',
+      progress: input.progress ?? 0,
+      created_at: input.created_at ?? ts,
+      updated_at: input.updated_at ?? ts,
+    };
+    await this.run(
+      `INSERT INTO delegated_orders (order_id, player_id, unit_id, kind, params_json, status, progress, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [row.order_id, row.player_id, row.unit_id, row.kind, row.params_json, row.status, row.progress, row.created_at, row.updated_at],
+    );
+    return row;
+  }
+
+  getDelegatedOrder(orderId: string): Promise<DelegatedOrderRow | undefined> {
+    return this.get<DelegatedOrderRow>('SELECT * FROM delegated_orders WHERE order_id = ?', [orderId]);
+  }
+
+  /** Orders for one player (all statuses, or just one), oldest first. */
+  listDelegatedOrders(playerId?: string, status?: DelegatedOrderStatus): Promise<DelegatedOrderRow[]> {
+    const where: string[] = [];
+    const params: unknown[] = [];
+    if (playerId !== undefined) {
+      where.push('player_id = ?');
+      params.push(playerId);
+    }
+    if (status !== undefined) {
+      where.push('status = ?');
+      params.push(status);
+    }
+    const clause = where.length > 0 ? ` WHERE ${where.join(' AND ')}` : '';
+    return this.all<DelegatedOrderRow>(
+      `SELECT * FROM delegated_orders${clause} ORDER BY created_at, order_id`,
+      params,
+    );
+  }
+
+  async updateDelegatedOrder(orderId: string, updates: DelegatedOrderUpdate): Promise<number> {
+    const { cols, values } = sanitize('delegated_orders', updates as Record<string, unknown>);
+    const setClause = cols.map((c) => `${c} = ?`).join(', ');
+    const { changes } = await this.run(
+      `UPDATE delegated_orders SET ${setClause} WHERE order_id = ?`,
+      [...values, orderId],
+    );
+    return changes;
+  }
+
+  /**
+   * Appends one colony telemetry event ("While You Were Away" feed).
+   * Returns the stored row with its AUTOINCREMENT id filled in.
+   */
+  async appendActivityLog(input: NewActivityLog): Promise<ActivityLogRow> {
+    const row = {
+      player_id: input.player_id,
+      base_id: input.base_id,
+      event_type: input.event_type,
+      summary: input.summary,
+      delta_json: input.delta_json ?? '{}',
+      ts: input.ts ?? Date.now(),
+    };
+    const { lastID } = await this.run(
+      `INSERT INTO activity_logs (player_id, base_id, event_type, summary, delta_json, ts)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      [row.player_id, row.base_id, row.event_type, row.summary, row.delta_json, row.ts],
+    );
+    return { id: lastID, ...row };
+  }
+
+  /** Activity feed scoped by player and/or base, newest first. */
+  listActivityLogs(
+    scoped: { playerId?: string; baseId?: string } = {},
+    limit = 100,
+  ): Promise<ActivityLogRow[]> {
+    const where: string[] = [];
+    const params: unknown[] = [];
+    if (scoped.playerId !== undefined) {
+      where.push('player_id = ?');
+      params.push(scoped.playerId);
+    }
+    if (scoped.baseId !== undefined) {
+      where.push('base_id = ?');
+      params.push(scoped.baseId);
+    }
+    const clause = where.length > 0 ? ` WHERE ${where.join(' AND ')}` : '';
+    return this.all<ActivityLogRow>(
+      `SELECT * FROM activity_logs${clause} ORDER BY ts DESC, id DESC LIMIT ?`,
+      [...params, limit],
+    );
+  }
+
   // -- generic query / delete ----------------------------------------------------------
 
   /** Small typed query helper: `query('claims', { status: 'active', radius: { op: '>=', value: 10 } })` */
@@ -1360,6 +1819,10 @@ export class DatabaseManager {
   async reset(): Promise<void> {
     await this.withTransaction(async () => {
       await this.exec(`
+        DROP TABLE IF EXISTS activity_logs;
+        DROP TABLE IF EXISTS delegated_orders;
+        DROP TABLE IF EXISTS base_modules;
+        DROP TABLE IF EXISTS player_bases;
         DROP TABLE IF EXISTS transactions;
         DROP TABLE IF EXISTS rail_tracks;
         DROP TABLE IF EXISTS inventory;

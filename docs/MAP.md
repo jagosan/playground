@@ -89,6 +89,7 @@
 
 ## Lunar Frontier Multiplayer & Economy Subsystem (Spec 12)
 - `games/lunar-frontier/server/`: Fastify + `ws` server, SQLite schema, market pricing, 20Hz tick (`LunarServer.ts`, `Database.ts`).
+- `games/lunar-frontier/src/database.ts`: SQLite persistence layer — Spec 48 Phase 1 adds `player_bases` / `base_modules` / `delegated_orders` / `activity_logs` (typed rows + CRUD + cascade teardown); `LunarServer` syncs colonies in `welcome.bases` and durable `base_updated` frames (`listBaseViews()`, `broadcastBaseUpdated()`).
 - `games/lunar-frontier/src/economy/`: Automated market pricing, commodity liquidity pools (`MarketEngine.ts`).
 - `games/lunar-frontier/src/engine/`: Babylon.js scene manager, lighting, vacuum shadows (`WorldScene.ts`, `CameraRig.ts`).
 - `games/lunar-frontier/src/entities/`: Astronaut suit EVA controller, open-top buggy, dock mechs (`AstronautSuit.ts`, `OpenBuggy.ts`, `LoadingDockMech.ts`).

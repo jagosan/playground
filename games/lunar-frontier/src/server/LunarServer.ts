@@ -35,6 +35,13 @@
  * grid-cell AOI filter that culls the 20 Hz delta fan-out to neighbours —
  * the Tier 2 expansion path from the spec.
  *
+ * Spec 48 Phase 1 makes colonies persistent: every player base and its
+ * installed modules live in the authoritative SQLite registry
+ * (`player_bases` / `base_modules`, alongside `delegated_orders` and
+ * `activity_logs`). Joining clients receive the full colony snapshot in
+ * `welcome.bases`, and mutations fan out as durable `base_updated` frames
+ * so every connected client re-syncs the base in real time.
+ *
  * A 20 Hz tick broadcasts per-player *delta* state — only the fields that
  * changed since the previous tick — to every connected client. Players,
  * claims, and resource ledgers persist through DatabaseManager ('../database').
@@ -55,7 +62,9 @@ import { WebSocketServer } from 'ws';
 
 import DatabaseManager, {
   TradeError,
+  type BaseModuleRow,
   type ClaimRow,
+  type PlayerBaseRow,
   type PlayerHeraldryRow,
   type PlayerRow,
   type RailTrackRow,
@@ -139,6 +148,16 @@ export interface ServerWaypoint {
   created_at: number;
   /** Server wall-clock ms after which the waypoint is pruned. */
   expires_at: number;
+}
+
+/**
+ * Spec 48 Phase 1: one persistent player base joined with its installed
+ * modules — the unit the `welcome.bases` snapshot and `base_updated`
+ * frames carry, so a client can render a whole colony in one frame.
+ */
+export interface PersistedBaseView {
+  base: PlayerBaseRow;
+  modules: BaseModuleRow[];
 }
 
 export interface LunarServerOptions {
@@ -1077,12 +1096,14 @@ export class LunarServer {
     // the Tier 2 flag gates only whether tick fan-out consults it).
     this.interest.upsert(player.id, state.x, state.y);
 
-    const [claims, infrastructure, resources, inventory, rail_tracks] = await Promise.all([
+    const [claims, infrastructure, resources, inventory, rail_tracks, bases] = await Promise.all([
       this.db.listClaims(),
       this.db.listInfrastructure(),
       this.db.getResources(player.id),
       this.db.getInventory(player.id),
       this.db.listRailTracks('active'),
+      // Spec 48 Phase 1: every persistent colony on the shard, modules joined.
+      this.listBaseViews(),
     ]);
     const ownClaims = claims.filter((c) => c.player_id === player.id);
 
@@ -1119,6 +1140,10 @@ export class LunarServer {
       // ledger because commodities like BASALT/ILMENITE have no legacy column.
       inventory,
       world: { claims, infrastructure, rail_tracks },
+      // Spec 48 Phase 1: every persistent colony on the shard (bases + their
+      // installed modules), so a joining client renders colonies built while
+      // its owner was offline.
+      bases,
       own_claims: ownClaims,
       // Spec 13 §3.2: a joining client's market terminal opens pre-populated.
       market: this.market.getMarketSnapshot(),
@@ -1817,6 +1842,47 @@ export class LunarServer {
   /** Snapshot of the authoritative vein registry (welcome frames, tests). */
   veinList(): VeinState[] {
     return [...this.veins.values()].map((v) => ({ ...v }));
+  }
+
+  /**
+   * Spec 48 Phase 1: authoritative snapshot of every persistent player base
+   * with its installed modules joined, oldest base first. The SQLite tables
+   * are the source of truth (no in-memory mirror), so the snapshot is always
+   * current — welcome frames, `base_updated` reloads and tests read through
+   * here.
+   */
+  async listBaseViews(): Promise<PersistedBaseView[]> {
+    return this.timedDb(async () => {
+      const [bases, modules] = await Promise.all([
+        this.db.listBases(),
+        this.db.listBaseModules(),
+      ]);
+      const byBase = new Map<string, BaseModuleRow[]>();
+      for (const mod of modules) {
+        const bucket = byBase.get(mod.base_id);
+        if (bucket === undefined) byBase.set(mod.base_id, [mod]);
+        else bucket.push(mod);
+      }
+      return bases.map((base) => ({ base, modules: byBase.get(base.base_id) ?? [] }));
+    });
+  }
+
+  /**
+   * Spec 48 Phase 1: reload one base (with its modules) from the database
+   * and fan out a durable `base_updated` frame so every connected client
+   * re-syncs the colony in real time. Returns the reloaded view, or `null`
+   * when the base no longer exists (nothing is broadcast for a ghost id).
+   */
+  async broadcastBaseUpdated(baseId: string): Promise<PersistedBaseView | null> {
+    const view = await this.timedDb(async () => {
+      const base = await this.db.getBase(baseId);
+      if (base === undefined) return null;
+      const modules = await this.db.listBaseModules(baseId);
+      return { base, modules };
+    });
+    if (view === null) return null;
+    this.broadcastDurable({ type: 'base_updated', base: view.base, modules: view.modules });
+    return view;
   }
 
   /** Live waypoints whose expiry has not passed yet. */
