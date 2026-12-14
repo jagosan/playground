@@ -21,6 +21,10 @@
  *           missed (`vein_updated`, `claim_staked`, `rail_placed`,
  *           `waypoint_pinged`, `waypoint_expired`, `chat_message`) and
  *           preserving the player's authoritative position (Spec 47 Phase 2)
+ *   DELEGATE — queue an avatar task-delegation order (Spec 48 Phase 3);
+ *           the engine drives the avatar on the shared 20 Hz feed
+ *   DELEGATE_CANCEL — cancel the player's open delegation order
+ *   TAKE_MANUAL_CONTROL — pause delegation, resume manual control in place
  *   PING  — connectivity probe (answered with PONG)
  *
  * Spec 47 Phase 2 also makes the shared world authoritative: a seeded
@@ -49,6 +53,17 @@
  * restart catch-up — persisting state into `base_modules.state_json` and
  * logging "While You Were Away" events into `activity_logs`.
  *
+ * Spec 48 Phase 3 adds avatar task delegation: an `AvatarDelegationEngine`
+ * state machine executes `MINE_REGOLITH` / `BUILD_OUT_BASE` /
+ * `HAUL_TO_TRADING_POST` / `MAINTAIN_BASE` orders (DELEGATE frame, persisted
+ * in `delegated_orders`) by driving the owner's `PlayerSimState` along
+ * deterministic waypoints at valid traversal speeds, so the existing 20 Hz
+ * delta tick republishes the delegated avatar on the shared feed. A
+ * `MOVE { manualOverride: true }` or `TAKE_MANUAL_CONTROL` frame pauses the
+ * delegation cleanly (PAUSED) and hands control back without teleporting;
+ * `welcome` carries the player's open `delegations` and an `offlineSummary`
+ * built from `activity_logs`.
+ *
  * A 20 Hz tick broadcasts per-player *delta* state — only the fields that
  * changed since the previous tick — to every connected client. Players,
  * claims, and resource ledgers persist through DatabaseManager ('../database').
@@ -69,6 +84,8 @@ import { WebSocketServer } from 'ws';
 
 import DatabaseManager, {
   TradeError,
+  type ActivityLogRow,
+  type BaseModuleKind,
   type BaseModuleRow,
   type ClaimRow,
   type PlayerBaseRow,
@@ -95,8 +112,24 @@ import {
 import {
   DEFAULT_BASE_SIM_INTERVAL_S,
   OfflineBaseSimulator,
+  defaultStorageHopperState,
+  validateStorageHopperShape,
   type SimActivityEvent,
+  type StorageHopperState,
 } from './OfflineBaseSimulator';
+import {
+  AvatarDelegationEngine,
+  CARGO_LOAD_CAPS,
+  DELEGATION_HOPPER_REGOLITH_CAPACITY_KG,
+  DELEGATION_MAX_TARGET_KG,
+  type DelegationBlueprint,
+  type DelegationCargo,
+  type DelegationEngineEvent,
+  type DelegationInstallResult,
+  type DelegationOrder,
+  type DelegationOrderSnapshot,
+  type DelegationWorldServices,
+} from './AvatarDelegationEngine';
 
 // ---------------------------------------------------------------------------
 // Domain types
@@ -264,6 +297,18 @@ const RESOURCE_TYPES: readonly ResourceType[] = [
   'water_ice',
   'helium3',
   'rare_earths',
+];
+
+/** Every module kind a delegated BUILD_OUT_BASE blueprint may install. */
+const BASE_MODULE_KINDS: readonly BaseModuleKind[] = [
+  'solar_array',
+  'battery_vault',
+  'water_purifier',
+  'hydroponic_vat',
+  'core_shaft',
+  'regolith_smelter',
+  'garage_bay',
+  'storage_hopper',
 ];
 
 // -- Spec 47 Phase 2 tunables ---------------------------------------------------
@@ -436,6 +481,51 @@ function sanitizeWaypointLabel(value: unknown): string {
   const cleaned = value.replace(/[\u0000-\u001f]/g, '').trim();
   if (cleaned.length === 0) return 'Waypoint';
   return cleaned.slice(0, MAX_WAYPOINT_LABEL);
+}
+
+/**
+ * Spec 48 §3.2: aggregate the "While You Were Away" briefing from the
+ * player's most recent `activity_logs` rows — totals for the resources the
+ * colony produced while the owner was away, plus a bounded recent-event
+ * feed for the login modal (Phase 4 renders it).
+ */
+function buildOfflineSummary(rows: ActivityLogRow[]): {
+  totals: { regolithMinedKg: number; modulesBuilt: number; creditsEarned: number };
+  recent: Array<{ eventType: string; summary: string; ts: number }>;
+} {
+  let regolithMinedKg = 0;
+  let modulesBuilt = 0;
+  let creditsEarned = 0;
+  for (const row of rows) {
+    let delta: Record<string, unknown> = {};
+    try {
+      const parsed: unknown = JSON.parse(row.delta_json);
+      if (isRecord(parsed)) delta = parsed;
+    } catch {
+      /* malformed delta → counted by event type only */
+    }
+    if (row.event_type === 'ORDER_COMPLETED') {
+      const mined = delta['minedKg'];
+      if (typeof mined === 'number' && Number.isFinite(mined)) regolithMinedKg += mined;
+    } else if (row.event_type === 'MODULE_BUILT') {
+      modulesBuilt += 1;
+    } else if (row.event_type === 'HAUL_SOLD') {
+      const credits = delta['credits'];
+      if (typeof credits === 'number' && Number.isFinite(credits)) creditsEarned += credits;
+    }
+  }
+  return {
+    totals: {
+      regolithMinedKg: Math.round(regolithMinedKg * 1000) / 1000,
+      modulesBuilt,
+      creditsEarned: Math.round(creditsEarned),
+    },
+    recent: rows.slice(0, 20).map((row) => ({
+      eventType: row.event_type,
+      summary: row.summary,
+      ts: row.ts,
+    })),
+  };
 }
 
 
@@ -634,8 +724,18 @@ export class LunarServer {
    * catch-up, independent of the 20 Hz movement tick.
    */
   public readonly baseSim: OfflineBaseSimulator;
+  /**
+   * Spec 48 Phase 3: the avatar task-delegation state machine. Drives
+   * delegated `PlayerSimState` objects in place at valid traversal speeds so
+   * the 20 Hz delta tick republishes autonomous avatars on the shared feed;
+   * order transitions persist to `delegated_orders` and fan out as durable
+   * `delegation_updated` frames.
+   */
+  public readonly delegation: AvatarDelegationEngine;
   /** Wall-clock ms of the most recent completed tick (0 before first tick). */
   private lastTickAt = 0;
+  /** Wall-clock ms of the most recent delegation integration step. */
+  private lastDelegationStepMs = 0;
 
   private wss: WebSocketServer | null = null;
   private upgradeHandler:
@@ -699,6 +799,15 @@ export class LunarServer {
       onActivity: (event) => this.persistSimActivity(event),
     });
 
+    // Spec 48 Phase 3: avatar task-delegation state machine. World effects
+    // (vein depletion, hopper I/O, module installs, ledger credits) route
+    // through the structural services below; transitions land in
+    // `delegated_orders` + durable `delegation_updated` frames via
+    // `handleDelegationEvent`.
+    this.delegation = new AvatarDelegationEngine(this.buildDelegationServices(), {
+      onEvent: (event) => this.handleDelegationEvent(event),
+    });
+
     this.app = Fastify({ logger: options.logger ?? false });
     this.registerRoutes();
   }
@@ -730,6 +839,11 @@ export class LunarServer {
       // Spec 48 Phase 2: boot the 24/7 macro-simulator (its first pass runs
       // the bounded restart catch-up against `last_sim_ts` stamps).
       this.baseSim.start();
+      // Spec 48 Phase 3: rehydrate persisted RUNNING delegation orders so
+      // autonomous work survives a shard restart. Owners who are offline
+      // stay avatar-unbound until their next JOIN binds them via `adoptAvatar`.
+      await this.delegation.rehydrateActiveOrders();
+      this.lastDelegationStepMs = 0;
       return address;
     } catch (err) {
       // Never leave a half-open server behind.
@@ -749,6 +863,10 @@ export class LunarServer {
     // finish persisting before the database closes underneath it.
     this.baseSim.stop();
     await this.baseSim.idle();
+    // Spec 48 Phase 3: drop the delegation engine's live records. Persisted
+    // order rows keep their last status; a restart rehydrates RUNNING ones.
+    this.delegation.clearAll();
+    this.lastDelegationStepMs = 0;
     if (this.tickTimer !== null) {
       clearInterval(this.tickTimer);
       this.tickTimer = null;
@@ -1019,6 +1137,15 @@ export class LunarServer {
         case 'RESUME':
           this.handleResume(ws, payload);
           break;
+        case 'DELEGATE':
+          await this.handleDelegate(ws, payload);
+          break;
+        case 'DELEGATE_CANCEL':
+          this.handleDelegateCancel(ws);
+          break;
+        case 'TAKE_MANUAL_CONTROL':
+          this.handleTakeManualControl(ws);
+          break;
         case 'PING':
           this.send(ws, { type: 'PONG', t: Date.now() });
           break;
@@ -1137,19 +1264,40 @@ export class LunarServer {
     };
     this.states.set(player.id, state);
     this.lastSent.delete(player.id); // force a full snapshot on the first tick
+    // Spec 48 Phase 3: seamless delegation continuity. When the engine still
+    // holds this player's delegated avatar (a disconnect does not destroy
+    // it), seed the fresh state with its exact position/velocity/mode so a
+    // re-JOIN never teleports — then re-point the engine at the new object
+    // (this also binds orders rehydrated while the owner was offline).
+    const delegatedAvatar = this.delegation.activeAvatarFor(player.id);
+    if (delegatedAvatar !== null) {
+      state.x = delegatedAvatar.x;
+      state.y = delegatedAvatar.y;
+      state.z = delegatedAvatar.z;
+      state.vx = delegatedAvatar.vx;
+      state.vy = delegatedAvatar.vy;
+      state.vz = delegatedAvatar.vz;
+      state.mode = delegatedAvatar.mode;
+    }
+    this.delegation.adoptAvatar(player.id, state);
     // Spec 47 Phase 3: register on the AOI grid (tracking is unconditional;
     // the Tier 2 flag gates only whether tick fan-out consults it).
     this.interest.upsert(player.id, state.x, state.y);
 
-    const [claims, infrastructure, resources, inventory, rail_tracks, bases] = await Promise.all([
-      this.db.listClaims(),
-      this.db.listInfrastructure(),
-      this.db.getResources(player.id),
-      this.db.getInventory(player.id),
-      this.db.listRailTracks('active'),
-      // Spec 48 Phase 1: every persistent colony on the shard, modules joined.
-      this.listBaseViews(),
-    ]);
+    const [claims, infrastructure, resources, inventory, rail_tracks, bases, openDelegations, recentActivity] =
+      await Promise.all([
+        this.db.listClaims(),
+        this.db.listInfrastructure(),
+        this.db.getResources(player.id),
+        this.db.getInventory(player.id),
+        this.db.listRailTracks('active'),
+        // Spec 48 Phase 1: every persistent colony on the shard, modules joined.
+        this.listBaseViews(),
+        // Spec 48 Phase 3: the player's open delegation orders (console state).
+        this.db.listDelegatedOrders(player.id),
+        // Spec 48 §3.2: "While You Were Away" briefing source.
+        this.db.listActivityLogs({ playerId: player.id }, 50),
+      ]);
     const ownClaims = claims.filter((c) => c.player_id === player.id);
 
     // Spec 47 Phase 2: stateless HMAC session token — the client keeps it in
@@ -1189,6 +1337,12 @@ export class LunarServer {
       // installed modules), so a joining client renders colonies built while
       // its owner was offline.
       bases,
+      // Spec 48 Phase 3: open delegation orders + offline briefing summary.
+      delegations: openDelegations.filter(
+        (order) =>
+          order.status === 'PENDING' || order.status === 'RUNNING' || order.status === 'PAUSED',
+      ),
+      offlineSummary: buildOfflineSummary(recentActivity),
       own_claims: ownClaims,
       // Spec 13 §3.2: a joining client's market terminal opens pre-populated.
       market: this.market.getMarketSnapshot(),
@@ -1223,6 +1377,15 @@ export class LunarServer {
     ) {
       this.sendError(ws, 'bad_move', `position out of bounds (|axis| <= ${MAX_POSITION})`);
       return;
+    }
+
+    // Spec 48 Phase 3: seamless manual takeover. A MOVE carrying
+    // `manualOverride: true` (or `take_manual: true`) pauses the player's
+    // active delegation *before* the client position is applied, so the
+    // engine never fights the takeover and control returns from the exact
+    // delegated position (no teleport).
+    if (payload.manualOverride === true || payload.take_manual === true) {
+      this.pauseDelegationForTakeover(ws, playerId);
     }
 
     // Mode is sticky: omitting payload.mode keeps the current one. Buggies
@@ -1845,6 +2008,495 @@ export class LunarServer {
     );
   }
 
+  // -- DELEGATE / delegation-engine wiring (Spec 48 Phase 3) --------------------------
+
+  /**
+   * Spec 48 Phase 3: structural world services the delegation engine drives
+   * — the authoritative vein registry, persistent base rows, hopper I/O and
+   * the player ledger. Everything SQLite-backed is async; the engine
+   * serialises its passes against them.
+   */
+  private buildDelegationServices(): DelegationWorldServices {
+    return {
+      getBase: async (baseId) => {
+        const row = await this.timedDb(() => this.db.getBase(baseId));
+        if (row === undefined) return null;
+        return {
+          baseId: row.base_id,
+          ownerId: row.owner_id,
+          name: row.name,
+          x: row.x,
+          y: row.y,
+          z: row.z,
+        };
+      },
+      findNearestVein: (x, y, resource, excludeVeinIds) => {
+        let best: {
+          id: string;
+          resource: ResourceType;
+          x: number;
+          y: number;
+          z: number;
+          remaining: number;
+        } | null = null;
+        let bestDist = Number.POSITIVE_INFINITY;
+        for (const vein of this.veins.values()) {
+          if (vein.resource !== resource) continue;
+          if (vein.remaining <= 0) continue;
+          if (excludeVeinIds.includes(vein.id)) continue;
+          const dist = Math.hypot(vein.x - x, vein.y - y);
+          // Deterministic: lowest distance wins, ties break on vein id.
+          if (dist < bestDist || (dist === bestDist && best !== null && vein.id < best.id)) {
+            bestDist = dist;
+            best = {
+              id: vein.id,
+              resource: vein.resource,
+              x: vein.x,
+              y: vein.y,
+              z: vein.z,
+              remaining: vein.remaining,
+            };
+          }
+        }
+        return best;
+      },
+      getVein: (veinId) => {
+        const vein = this.veins.get(veinId);
+        if (vein === undefined) return null;
+        return {
+          id: vein.id,
+          resource: vein.resource,
+          x: vein.x,
+          y: vein.y,
+          z: vein.z,
+          remaining: vein.remaining,
+        };
+      },
+      extractFromVein: (veinId, kg) => {
+        const vein = this.veins.get(veinId);
+        if (vein === undefined) return 0;
+        const requested = Number.isFinite(kg) ? Math.max(0, kg) : 0;
+        const amount = Math.min(requested, vein.remaining);
+        vein.remaining = Math.max(0, vein.remaining - amount);
+        return amount;
+      },
+      depositRegolith: (baseId, kg) => this.depositDelegatedRegolith(baseId, kg),
+      consumeBuildResources: (baseId, playerId, solidsKg, credits) =>
+        this.consumeDelegatedBuildResources(baseId, playerId, solidsKg, credits),
+      installBlueprintModule: (baseId, blueprint) =>
+        this.installDelegatedBlueprint(baseId, blueprint),
+      loadSurplusCargo: (baseId) => this.loadDelegatedSurplusCargo(baseId),
+      creditPlayer: (playerId, credits) => this.creditDelegatedPlayer(playerId, credits),
+      ledgerExtraction: (playerId, resourceId, kg) =>
+        this.ledgerDelegatedExtraction(playerId, resourceId, kg),
+      listActiveOrders: () => this.db.listDelegatedOrders(undefined, 'RUNNING'),
+    };
+  }
+
+  /** Read one base's storage hopper (fresh defaults when absent/corrupt). */
+  private async readDelegatedHopper(
+    baseId: string,
+  ): Promise<{ row: BaseModuleRow; hopper: StorageHopperState } | null> {
+    const modules = await this.db.listBaseModules(baseId);
+    const row = modules.find((m) => m.kind === 'storage_hopper');
+    if (row === undefined) return null;
+    let hopper = defaultStorageHopperState();
+    try {
+      const parsed: unknown = JSON.parse(row.state_json);
+      if (validateStorageHopperShape(parsed)) hopper = { ...hopper, ...parsed };
+    } catch {
+      /* corrupt row state → fresh defaults */
+    }
+    return { row, hopper };
+  }
+
+  /** Deposit delegated mining mass into the base hopper (capacity-capped). */
+  private async depositDelegatedRegolith(baseId: string, kg: number): Promise<number> {
+    const view = await this.readDelegatedHopper(baseId);
+    if (view === null) return 0;
+    const requested = Number.isFinite(kg) ? Math.max(0, kg) : 0;
+    const headroom = Math.max(0, DELEGATION_HOPPER_REGOLITH_CAPACITY_KG - view.hopper.regolithKg);
+    const accepted = Math.min(requested, headroom);
+    if (accepted <= 0) return 0;
+    view.hopper.regolithKg += accepted;
+    await this.db.updateBaseModule(view.row.module_id, { state_json: JSON.stringify(view.hopper) });
+    return accepted;
+  }
+
+  /** All-or-nothing build cost: hopper solids (slag first) + wallet credits. */
+  private async consumeDelegatedBuildResources(
+    baseId: string,
+    playerId: string,
+    solidsKg: number,
+    credits: number,
+  ): Promise<boolean> {
+    const view = await this.readDelegatedHopper(baseId);
+    if (view === null) return false;
+    const available = view.hopper.slagKg + view.hopper.regolithKg;
+    if (available + 1e-9 < solidsKg) return false;
+    if (credits > 0) {
+      const debited = await this.db.adjustCredits(playerId, -credits);
+      if (debited === null) return false;
+      const state = this.states.get(playerId);
+      if (state !== undefined) state.credits = debited;
+    }
+    let remaining = solidsKg;
+    const fromSlag = Math.min(remaining, view.hopper.slagKg);
+    view.hopper.slagKg -= fromSlag;
+    remaining -= fromSlag;
+    const fromRegolith = Math.min(remaining, view.hopper.regolithKg);
+    view.hopper.regolithKg -= fromRegolith;
+    await this.db.updateBaseModule(view.row.module_id, { state_json: JSON.stringify(view.hopper) });
+    return true;
+  }
+
+  /** Install one delegated blueprint module + durable colony re-sync. */
+  private async installDelegatedBlueprint(
+    baseId: string,
+    blueprint: DelegationBlueprint,
+  ): Promise<DelegationInstallResult> {
+    if (!BASE_MODULE_KINDS.includes(blueprint.kind as BaseModuleKind)) {
+      return { ok: false, moduleId: null, reason: 'invalid_module_kind' };
+    }
+    const moduleId = `mod-${randomUUID()}`;
+    try {
+      await this.db.createBaseModule({
+        module_id: moduleId,
+        base_id: baseId,
+        kind: blueprint.kind as BaseModuleKind,
+        tier: 1,
+        x: blueprint.x,
+        y: blueprint.y,
+        z: blueprint.z,
+        yaw: 0,
+        state_json: '{}',
+        last_sim_ts: Date.now(),
+      });
+    } catch (err) {
+      return { ok: false, moduleId: null, reason: (err as Error).message };
+    }
+    // The colony changed shape: fan out a durable `base_updated` so every
+    // connected client re-syncs the base in real time.
+    await this.broadcastBaseUpdated(baseId);
+    return { ok: true, moduleId };
+  }
+
+  /** Take capped surplus cargo out of the hopper for a trading-post run. */
+  private async loadDelegatedSurplusCargo(baseId: string): Promise<DelegationCargo | null> {
+    const view = await this.readDelegatedHopper(baseId);
+    if (view === null) return null;
+    const cargo: DelegationCargo = {
+      foodPacks: Math.min(view.hopper.foodPacks, CARGO_LOAD_CAPS.foodPacks),
+      loxCylinders: Math.min(view.hopper.loxCylinders, CARGO_LOAD_CAPS.loxCylinders),
+      metalKg: Math.min(view.hopper.metalKg, CARGO_LOAD_CAPS.metalKg),
+      iceKg: Math.min(view.hopper.iceKg, CARGO_LOAD_CAPS.iceKg),
+    };
+    if (cargo.foodPacks + cargo.loxCylinders + cargo.metalKg + cargo.iceKg <= 0) return null;
+    view.hopper.foodPacks -= cargo.foodPacks;
+    view.hopper.loxCylinders -= cargo.loxCylinders;
+    view.hopper.metalKg -= cargo.metalKg;
+    view.hopper.iceKg -= cargo.iceKg;
+    await this.db.updateBaseModule(view.row.module_id, { state_json: JSON.stringify(view.hopper) });
+    return cargo;
+  }
+
+  /** Credit a delegated sale into the wallet (syncs a connected state). */
+  private async creditDelegatedPlayer(playerId: string, credits: number): Promise<void> {
+    if (!Number.isFinite(credits) || credits === 0) return;
+    const updated = await this.db.adjustCredits(playerId, Math.round(credits));
+    if (updated === null) return;
+    const state = this.states.get(playerId);
+    if (state !== undefined) state.credits = updated;
+  }
+
+  /** Batched delegated-extraction ledger credit (resource + commodity mirror). */
+  private async ledgerDelegatedExtraction(
+    playerId: string,
+    resourceId: ResourceType,
+    kg: number,
+  ): Promise<void> {
+    if (!(kg > 0)) return;
+    const earned = Math.round(kg * RESOURCE_PRICES[resourceId]);
+    const commodity = MarketEngine.commodityForLegacyResource(resourceId);
+    await this.db.creditExtraction(
+      playerId,
+      { [resourceId]: kg },
+      earned,
+      commodity === undefined ? {} : { [commodity]: kg },
+    );
+    const player = await this.db.getPlayer(playerId);
+    if (player === undefined) return;
+    const state = this.states.get(playerId);
+    if (state !== undefined) state.credits = player.credits;
+  }
+
+  /**
+   * Spec 48 Phase 3: map one delegation engine event onto persistence,
+   * durable broadcast and the activity feed. Order transitions update the
+   * `delegated_orders` row and fan out a durable `delegation_updated` frame;
+   * ledger/sale events move credits; activity events land in `activity_logs`
+   * (the "While You Were Away" source).
+   */
+  private async handleDelegationEvent(event: DelegationEngineEvent): Promise<void> {
+    switch (event.type) {
+      case 'order_started':
+      case 'order_phase':
+      case 'order_paused':
+      case 'order_restarted':
+      case 'order_completed':
+      case 'order_cancelled': {
+        await this.timedDb(() =>
+          this.db.updateDelegatedOrder(event.order.order.orderId, {
+            status: event.order.status,
+            progress: event.order.progress,
+            updated_at: event.ts,
+          }),
+        );
+        this.broadcastDurable({
+          type: 'delegation_updated',
+          delegation: this.delegationRowView(event.order),
+        });
+        break;
+      }
+      case 'mining_ledger':
+        await this.ledgerDelegatedExtraction(event.playerId, event.resourceId, event.kg);
+        break;
+      case 'haul_sold':
+        await this.creditDelegatedPlayer(event.playerId, event.creditsEarned);
+        await this.timedDb(() =>
+          this.db.appendActivityLog({
+            player_id: event.playerId,
+            base_id: event.baseId,
+            event_type: 'HAUL_SOLD',
+            summary:
+              `Trading-post sale — ${event.cargo.foodPacks} food, ${event.cargo.loxCylinders} LOX, ` +
+              `${event.cargo.metalKg.toFixed(1)} kg metal, ${event.cargo.iceKg.toFixed(1)} kg ice ` +
+              `for ${event.creditsEarned} credits.`,
+            delta_json: JSON.stringify({
+              credits: event.creditsEarned,
+              foodPacks: event.cargo.foodPacks,
+              loxCylinders: event.cargo.loxCylinders,
+              metalKg: event.cargo.metalKg,
+              iceKg: event.cargo.iceKg,
+            }),
+            ts: event.ts,
+          }),
+        );
+        break;
+      case 'activity':
+        await this.timedDb(() =>
+          this.db.appendActivityLog({
+            player_id: event.playerId,
+            base_id: event.baseId,
+            event_type: event.eventType,
+            summary: event.summary,
+            delta_json: JSON.stringify(event.delta),
+            ts: event.ts,
+          }),
+        );
+        break;
+    }
+  }
+
+  /** Spec 48 §2.1: engine snapshot → `delegated_orders` row view for the wire. */
+  private delegationRowView(snapshot: DelegationOrderSnapshot): Record<string, unknown> {
+    return {
+      order_id: snapshot.order.orderId,
+      player_id: snapshot.order.playerId,
+      unit_id: '',
+      kind: snapshot.order.kind,
+      params_json: JSON.stringify(snapshot.order),
+      status: snapshot.status,
+      phase: snapshot.phase,
+      progress: snapshot.progress,
+      mined_kg: snapshot.minedKg,
+      created_at: snapshot.createdAtMs,
+      updated_at: snapshot.updatedAtMs,
+    };
+  }
+
+  /**
+   * Spec 48 Phase 3: issue a delegation order.
+   * `{ kind, base_id, target_resource?, target_amount_kg?, blueprint_queue?,
+   * auto_repeat? }` — the player must own the referenced base. The order
+   * persists as a `delegated_orders` row (PENDING → RUNNING on activation)
+   * and the engine starts driving the avatar on the next tick.
+   */
+  private async handleDelegate(ws: WebSocket, payload: Record<string, unknown>): Promise<void> {
+    const playerId = this.requirePlayerId(ws);
+    if (playerId === null) return;
+    const state = this.states.get(playerId);
+    if (state === undefined) return;
+
+    const kind =
+      payload.kind === 'MINE_REGOLITH' ||
+      payload.kind === 'BUILD_OUT_BASE' ||
+      payload.kind === 'HAUL_TO_TRADING_POST' ||
+      payload.kind === 'MAINTAIN_BASE'
+        ? payload.kind
+        : undefined;
+    if (kind === undefined) {
+      this.sendError(
+        ws,
+        'bad_delegation',
+        'kind must be MINE_REGOLITH, BUILD_OUT_BASE, HAUL_TO_TRADING_POST or MAINTAIN_BASE',
+      );
+      return;
+    }
+    const baseId = typeof payload.base_id === 'string' ? payload.base_id.trim() : '';
+    if (baseId.length === 0) {
+      this.sendError(ws, 'bad_delegation', 'base_id is required');
+      return;
+    }
+    const baseRow = await this.db.getBase(baseId);
+    if (baseRow === undefined) {
+      this.sendError(ws, 'unknown_base', `no persistent base with id "${baseId}"`);
+      return;
+    }
+    if (baseRow.owner_id !== playerId) {
+      this.sendError(ws, 'not_base_owner', 'you can only delegate orders at your own base');
+      return;
+    }
+
+    let targetResource: ResourceType | undefined;
+    if (payload.target_resource !== undefined) {
+      targetResource = asResourceType(payload.target_resource);
+      if (targetResource === undefined) {
+        this.sendError(
+          ws,
+          'bad_resource',
+          `unknown target_resource: ${String(payload.target_resource)}`,
+        );
+        return;
+      }
+    }
+    let targetAmountKg: number | undefined;
+    if (payload.target_amount_kg !== undefined) {
+      const amount = num(payload.target_amount_kg);
+      if (amount === undefined || amount <= 0) {
+        this.sendError(ws, 'bad_amount', 'target_amount_kg must be a finite number greater than 0');
+        return;
+      }
+      targetAmountKg = Math.min(amount, DELEGATION_MAX_TARGET_KG);
+    }
+
+    let blueprintQueue: DelegationBlueprint[] | undefined;
+    if (payload.blueprint_queue !== undefined) {
+      if (!Array.isArray(payload.blueprint_queue) || payload.blueprint_queue.length === 0) {
+        this.sendError(ws, 'bad_blueprint', 'blueprint_queue must be a non-empty array');
+        return;
+      }
+      if (payload.blueprint_queue.length > 16) {
+        this.sendError(ws, 'bad_blueprint', 'blueprint_queue exceeds the 16-module cap');
+        return;
+      }
+      blueprintQueue = [];
+      for (const entry of payload.blueprint_queue as unknown[]) {
+        if (!isRecord(entry)) {
+          this.sendError(ws, 'bad_blueprint', 'each blueprint entry must be an object');
+          return;
+        }
+        const slotKind = typeof entry['kind'] === 'string' ? entry['kind'] : '';
+        const slot = asVec3([entry['x'], entry['y'], entry['z']]);
+        if (slotKind.length === 0 || slot === undefined) {
+          this.sendError(ws, 'bad_blueprint', 'blueprint entries need kind + finite [x, y, z]');
+          return;
+        }
+        blueprintQueue.push({ kind: slotKind, x: slot[0], y: slot[1], z: slot[2] });
+      }
+    }
+
+    const autoRepeat = payload.auto_repeat === true;
+    const orderId = randomUUID();
+    const order: DelegationOrder = {
+      orderId,
+      playerId,
+      kind,
+      baseId,
+      ...(targetResource !== undefined ? { targetResource } : {}),
+      ...(targetAmountKg !== undefined ? { targetAmountKg } : {}),
+      ...(blueprintQueue !== undefined ? { blueprintQueue } : {}),
+      autoRepeat,
+    };
+
+    // Persist first (PENDING) so the engine's activation events have a row
+    // to update; a rejected order lands CANCELLED instead of vanishing.
+    const row = await this.db.createDelegatedOrder({
+      order_id: orderId,
+      player_id: playerId,
+      unit_id: '',
+      kind,
+      params_json: JSON.stringify(order),
+      status: 'PENDING',
+      progress: 0,
+    });
+
+    const result = await this.delegation.issueOrder(order, state);
+    if (!result.ok) {
+      await this.db
+        .updateDelegatedOrder(row.order_id, { status: 'CANCELLED', updated_at: Date.now() })
+        .catch(() => undefined);
+      this.sendError(ws, 'delegation_rejected', `order refused: ${result.reason}`);
+      return;
+    }
+    this.send(ws, { type: 'delegation_issued', delegation: this.delegationRowView(result.order) });
+  }
+
+  /** Spec 48 Phase 3: cancel the player's open delegation order(s). */
+  private handleDelegateCancel(ws: WebSocket): void {
+    const playerId = this.requirePlayerId(ws);
+    if (playerId === null) return;
+    const cancelled = this.delegation.cancelPlayerOrders(playerId, 'player_cancelled');
+    if (cancelled.length === 0) {
+      this.sendError(ws, 'no_active_delegation', 'no open delegation order to cancel');
+      return;
+    }
+    this.send(ws, {
+      type: 'delegation_cancelled',
+      player_id: playerId,
+      cancelled_order_ids: cancelled.map((order) => order.order.orderId),
+    });
+  }
+
+  /** Spec 48 §3.2: explicit [Take Manual Control] trigger. */
+  private handleTakeManualControl(ws: WebSocket): void {
+    const playerId = this.requirePlayerId(ws);
+    if (playerId === null) return;
+    if (!this.pauseDelegationForTakeover(ws, playerId)) {
+      this.sendError(ws, 'no_active_delegation', 'no active delegation to take over');
+    }
+  }
+
+  /**
+   * Spec 48 Phase 3: pause the player's delegation for a manual takeover and
+   * ack. Returns false when the player had nothing open (callers decide
+   * whether that is an error — a plain MOVE with `manualOverride` is not).
+   */
+  private pauseDelegationForTakeover(ws: WebSocket, playerId: string): boolean {
+    const paused = this.delegation.pausePlayerOrders(playerId);
+    if (paused.length === 0) return false;
+    this.send(ws, {
+      type: 'delegation_paused',
+      player_id: playerId,
+      paused_order_ids: paused.map((order) => order.order.orderId),
+    });
+    return true;
+  }
+
+  /**
+   * Spec 48 Phase 3: one bounded integration step of the delegation engine,
+   * driven off the 20 Hz tick. The dt is wall-clock bounded so a hitched
+   * tick never fast-forwards avatars; delegated motion reaches peers through
+   * the delta broadcast below (the engine mutates `PlayerSimState` in place).
+   */
+  private delegationStepPass(): void {
+    const now = Date.now();
+    if (this.lastDelegationStepMs === 0) this.lastDelegationStepMs = now;
+    const dtS = Math.min(Math.max((now - this.lastDelegationStepMs) / 1000, 0), 0.5);
+    this.lastDelegationStepMs = now;
+    void this.delegation.step(dtS).catch(() => undefined);
+  }
+
   // -- shared-world views ------------------------------------------------------------
 
   /**
@@ -2023,6 +2675,11 @@ export class LunarServer {
    */
   private tick(): void {
     this.tickCount += 1;
+
+    // Spec 48 Phase 3: delegated avatars integrate every tick — the delta
+    // broadcast below republishes their motion exactly like manual movement.
+    // Stepping runs even with zero clients connected (offline autonomy).
+    this.delegationStepPass();
 
     // Spec 47 Phase 2: shared-world maintenance runs on cheap cadences even
     // with no clients connected (vein state is authoritative regardless).

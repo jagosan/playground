@@ -19,6 +19,7 @@
     "src/base/BasePowerGrid.ts",
     "src/base/WaterPurifier.ts",
     "src/base/LifeSupportHydroponics.ts",
-    "scripts/probe-spec48-phase2.ts"
+    "scripts/probe-spec48-phase2.ts",
+    "scripts/probe-spec48-phase3.ts"
   ]
 }
