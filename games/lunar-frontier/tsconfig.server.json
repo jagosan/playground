@@ -20,6 +20,7 @@
     "src/base/WaterPurifier.ts",
     "src/base/LifeSupportHydroponics.ts",
     "scripts/probe-spec48-phase2.ts",
-    "scripts/probe-spec48-phase3.ts"
+    "scripts/probe-spec48-phase3.ts",
+    "scripts/smoke-spec48-persistence-and-delegation.ts"
   ]
 }
